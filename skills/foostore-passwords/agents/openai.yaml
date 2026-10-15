@@ -1,0 +1,5 @@
+interface:
+  display_name: "Foostore Passwords"
+  short_description: "Add, retrieve, and edit foostore passwords"
+policy:
+  allow_implicit_invocation: false

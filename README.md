@@ -45,6 +45,19 @@ There is deliberately no `$PIN` or prompt fallback for machine reads: environmen
 
 Unknown backend names fail instead of silently falling through to the legacy backend.
 
+## Password Management Skill
+
+The [foostore-passwords skill](skills/foostore-passwords/SKILL.md) explains how to
+add, retrieve, and edit passwords. It requires explicit invocation as
+`$foostore-passwords`; automatic invocation is disabled through
+[`policy.allow_implicit_invocation`](https://learn.chatgpt.com/docs/build-skills).
+To install it for local Codex use, run from this repository's root:
+
+```sh
+mkdir -p ~/.agents/skills
+ln -s "$(pwd)/skills/foostore-passwords" ~/.agents/skills/foostore-passwords
+```
+
 ## Fish Shell Integration
 
 Tab completion and a `ge` shortcut wrapper are provided for the [fish shell](https://fishshell.com/).
