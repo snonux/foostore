@@ -1,5 +1,5 @@
-// Package keepass provides a read-only backend.Backend implementation that
-// reads secrets from a KeePass (.kdbx) database. It flattens KeePass groups
+// Package keepass provides the default, writable backend.Backend
+// implementation that stores secrets in a KeePass (.kdbx) database. It flattens KeePass groups
 // into Description="Group/Subgroup/Title" entries and formats content as
 // "Password:...\nUser:...\nURL:...\nNotes:\n..." text.
 package keepass

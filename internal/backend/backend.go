@@ -17,14 +17,21 @@ import (
 )
 
 // Backend is the narrow interface that the CLI calls on a secret store.
-// Every method mirrors its counterpart on *store.Store — no method bodies
-// change; only the CLI's field type changes from *store.Store to Backend.
+// Implementations: *keepass.Backend (default, writable) and *store.Store (the
+// legacy geheim store, read-only).
 //
 // Interface segregation note: this is intentionally a single interface because
-// the CLI treats the store as one cohesive unit. If future backends need to
-// opt out of specific operations (e.g. a read-only backend), those methods can
-// return a descriptive error rather than splitting the interface prematurely.
+// the CLI treats the store as one cohesive unit. A read-only backend (the legacy
+// geheim store) opts out of writes by returning a descriptive error from the
+// mutating methods (Add, Import, ImportRecursive, Remove, the edit action of
+// Search and Data.WriteBack) rather than splitting the interface; CheckWritable
+// exposes the same decision up front.
 type Backend interface {
+	// CheckWritable returns nil when the backend accepts writes, or the error
+	// every write would fail with (wrapped with op). Callers use it to refuse
+	// before prompting for input; the write methods enforce it regardless.
+	CheckWritable(op string) error
+
 	// WalkIndexes iterates over every index entry whose description matches
 	// searchTerm (empty matches all) and calls fn for each one.
 	WalkIndexes(ctx context.Context, searchTerm string, fn func(*store.Index) error) error
@@ -36,6 +43,7 @@ type Backend interface {
 	// to each, and returns the sorted list. The optional actionFn is called for
 	// actions that require external tools (paste, open, edit); pass nil when not
 	// needed. The optional onMatch is called for each match before applying action.
+	// A read-only backend refuses store.ActionEdit before exporting anything.
 	Search(
 		ctx context.Context,
 		searchTerm string,
@@ -45,6 +53,8 @@ type Backend interface {
 	) ([]*store.Index, error)
 
 	// Add stores a new secret with the given description and plaintext data.
+	// Refused (error) on a read-only backend; likewise Import, ImportRecursive
+	// and Remove below.
 	Add(ctx context.Context, description, data string) error
 
 	// Import reads a file from srcPath and stores it under destPath.

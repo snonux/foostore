@@ -21,11 +21,14 @@ import (
 	"github.com/snonux/foostore/internal/migrate"
 	"github.com/snonux/foostore/internal/shell"
 	"github.com/snonux/foostore/internal/store"
+	"github.com/snonux/foostore/internal/store/storetest"
 )
 
-// testCLI creates a fully wired CLI backed by temporary directories and a real
-// cipher so that dispatch paths that touch the store can be exercised.
-// No git repo is initialised, so tests must not attempt commits.
+// testCLI creates a fully wired CLI over the read-only geheim backend, backed
+// by temporary directories and a real cipher, wired exactly like
+// buildGeheimBackend (store.New + buildGeheimGit) minus the PIN prompt.
+// No git repo is initialised; call initGitRepo when a test needs one.
+// Seed entries with seedGeheim: the store itself cannot write.
 func testCLI(t *testing.T) (*CLI, *config.Config) {
 	t.Helper()
 
@@ -50,8 +53,8 @@ func testCLI(t *testing.T) (*CLI, *config.Config) {
 		t.Fatalf("NewCipher: %v", err)
 	}
 
-	g := git.New(dataDir)
-	st, err := store.New(cfg, ciph, g)
+	g := buildGeheimGit(cfg)
+	st, err := store.New(cfg, ciph)
 	if err != nil {
 		t.Fatalf("store.New: %v", err)
 	}
@@ -65,12 +68,36 @@ func testCLI(t *testing.T) (*CLI, *config.Config) {
 	t.Cleanup(func() { sh.Close() })
 
 	return &CLI{
-		cfg:  cfg,
-		st:   st,
-		g:    g,
-		clip: clipboard.New("", ""),
-		sh:   sh,
+		cfg:              cfg,
+		st:               st,
+		g:                g,
+		clip:             clipboard.New("", ""),
+		sh:               sh,
+		effectiveBackend: "geheim",
 	}, cfg
+}
+
+// seedGeheimFile seeds the content of srcPath as a geheim entry named desc.
+func seedGeheimFile(t *testing.T, cfg *config.Config, srcPath, desc string) {
+	t.Helper()
+	content, err := os.ReadFile(srcPath)
+	if err != nil {
+		t.Fatalf("reading %q: %v", srcPath, err)
+	}
+	seedGeheim(t, cfg, desc, content)
+}
+
+// seedGeheim writes a geheim fixture entry into cfg.DataDir with the same
+// key/PIN parameters testCLI uses, so the CLI's store can decrypt it.
+func seedGeheim(t *testing.T, cfg *config.Config, description string, content []byte) {
+	t.Helper()
+	ciph, err := crypto.NewCipher(cfg.KeyFile, cfg.KeyLength, "testpin", cfg.AddToIV)
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	if err := storetest.WriteEntry(cfg.DataDir, ciph, description, content); err != nil {
+		t.Fatalf("seeding %q: %v", description, err)
+	}
 }
 
 func initGitRepo(t *testing.T, dir string) {
@@ -377,16 +404,6 @@ func TestDispatch_cat_empty(t *testing.T) {
 	}
 }
 
-// TestDispatch_rm_empty confirms that dispatch("rm", "foo") returns exit code
-// 0 when there are no matching entries (nothing to remove).
-func TestDispatch_rm_empty(t *testing.T) {
-	c, _ := testCLI(t)
-	ec := c.dispatch(context.Background(), []string{"rm", "foo"})
-	if ec != 0 {
-		t.Errorf("dispatch(rm,foo) = %d; want 0", ec)
-	}
-}
-
 // TestDispatch_unknownCommand confirms that an unrecognised command is treated
 // as a search term and returns exit code 0 on an empty store.
 func TestDispatch_unknownCommand(t *testing.T) {
@@ -402,7 +419,8 @@ func TestDispatch_gitSimpleCommands(t *testing.T) {
 	initGitRepo(t, cfg.DataDir)
 
 	ctx := context.Background()
-	for _, cmd := range []string{"status", "reset", "sync"} {
+	// reset is refused on geheim (see TestGeheimWriteCommandsRefused).
+	for _, cmd := range []string{"status", "sync"} {
 		t.Run(cmd, func(t *testing.T) {
 			_ = captureStdout(func() {
 				_ = captureStderr(func() {
@@ -416,9 +434,12 @@ func TestDispatch_gitSimpleCommands(t *testing.T) {
 	}
 }
 
+// TestDispatch_commitNoChanges uses a writable git client (as the keepass
+// backend gets for a kdbx inside a repo); geheim refuses commit outright.
 func TestDispatch_commitNoChanges(t *testing.T) {
 	c, cfg := testCLI(t)
 	initGitRepo(t, cfg.DataDir)
+	c.g = git.New(cfg.DataDir)
 
 	ec := c.dispatch(context.Background(), []string{"commit"})
 	if ec != 1 {
@@ -426,9 +447,12 @@ func TestDispatch_commitNoChanges(t *testing.T) {
 	}
 }
 
+// TestDispatch_fullCommitNoChanges uses a writable git client, like
+// TestDispatch_commitNoChanges.
 func TestDispatch_fullCommitNoChanges(t *testing.T) {
 	c, cfg := testCLI(t)
 	initGitRepo(t, cfg.DataDir)
+	c.g = git.New(cfg.DataDir)
 
 	ec := c.dispatch(context.Background(), []string{"fullcommit"})
 	if ec != 1 {
@@ -441,9 +465,7 @@ func TestDispatchSearch_usesLastResultFallback(t *testing.T) {
 	initGitRepo(t, cfg.DataDir)
 
 	ctx := context.Background()
-	if err := c.st.Add(ctx, "fallback/entry", "secret"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
+	seedGeheim(t, cfg, "fallback/entry", []byte("secret"))
 	c.lastResult = "fallback/entry"
 
 	out := captureStdout(func() {
@@ -465,9 +487,7 @@ func TestDispatchPickerAction(t *testing.T) {
 	initGitRepo(t, cfg.DataDir)
 
 	ctx := context.Background()
-	if err := c.st.Add(ctx, "picker/entry.txt", "picker content"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
+	seedGeheim(t, cfg, "picker/entry.txt", []byte("picker content"))
 
 	t.Run("select is no-op", func(t *testing.T) {
 		ec := c.dispatchPickerAction(ctx, store.PickerResult{
@@ -590,7 +610,8 @@ func TestDispatch_searchActions(t *testing.T) {
 
 	// These commands go through dispatchSearch/cmdSearchAction.
 	// With an empty store they find no matching entries and return 0.
-	for _, cmd := range []string{"paste", "export", "pathexport", "open", "edit", "get"} {
+	// edit is refused on geheim even for no matches (TestGeheimWriteCommandsRefused).
+	for _, cmd := range []string{"paste", "export", "pathexport", "open", "get"} {
 		t.Run(cmd, func(t *testing.T) {
 			ec := c.dispatch(ctx, []string{cmd, "nonexistent"})
 			if ec != 0 {
@@ -598,57 +619,6 @@ func TestDispatch_searchActions(t *testing.T) {
 			}
 		})
 	}
-}
-
-// ---- add/import/import_r with real args (error paths) ----------------------
-
-// TestDispatch_add_noStdinData calls dispatch("add", "desc") when stdin is
-// empty (as in a non-interactive test run). cmdAdd should detect no data and
-// return exit code 1.
-func TestDispatch_add_noStdinData(t *testing.T) {
-	c, _ := testCLI(t)
-	// Redirect stdin to /dev/null so scanner.Scan returns false immediately.
-	null, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatalf("open /dev/null: %v", err)
-	}
-	defer null.Close()
-	origStdin := os.Stdin
-	os.Stdin = null
-	defer func() { os.Stdin = origStdin }()
-
-	_ = captureStdout(func() {
-		_ = captureStderr(func() {
-			ec := c.dispatch(context.Background(), []string{"add", "my/desc"})
-			if ec != 1 {
-				t.Errorf("dispatch(add,desc) with empty stdin = %d; want 1", ec)
-			}
-		})
-	})
-}
-
-// TestDispatch_import_missingFile calls dispatch("import", "/no/such/file")
-// which should return exit code 1 after failing to read the source file.
-func TestDispatch_import_missingFile(t *testing.T) {
-	c, _ := testCLI(t)
-	_ = captureStderr(func() {
-		ec := c.dispatch(context.Background(), []string{"import", "/no/such/file.txt"})
-		if ec != 1 {
-			t.Errorf("dispatch(import, missing) = %d; want 1", ec)
-		}
-	})
-}
-
-// TestDispatch_importR_missingDir calls dispatch("import_r", "/no/such/dir")
-// which should return exit code 1 after failing to walk the directory.
-func TestDispatch_importR_missingDir(t *testing.T) {
-	c, _ := testCLI(t)
-	_ = captureStderr(func() {
-		ec := c.dispatch(context.Background(), []string{"import_r", "/no/such/dir"})
-		if ec != 1 {
-			t.Errorf("dispatch(import_r, missing) = %d; want 1", ec)
-		}
-	})
 }
 
 type fakeKDBXStore struct {
@@ -694,17 +664,13 @@ func TestDispatch_migrateKDBX_dryRun(t *testing.T) {
 	initGitRepo(t, cfg.DataDir)
 
 	ctx := context.Background()
-	if err := c.st.Add(ctx, "work/entry", "top-secret"); err != nil {
-		t.Fatalf("Add text entry: %v", err)
-	}
+	seedGeheim(t, cfg, "work/entry", []byte("top-secret"))
 
 	srcBinary := filepath.Join(t.TempDir(), "logo.png")
 	if err := os.WriteFile(srcBinary, []byte{0, 1, 2, 3}, 0o600); err != nil {
 		t.Fatalf("write binary source: %v", err)
 	}
-	if err := c.st.Import(ctx, srcBinary, "images/logo.png", false); err != nil {
-		t.Fatalf("Import binary: %v", err)
-	}
+	seedGeheimFile(t, cfg, srcBinary, "images/logo.png")
 
 	dbPath := filepath.Join(t.TempDir(), "master")
 	if err := os.WriteFile(dbPath, []byte("not-used-in-dry-run"), 0o600); err != nil {
@@ -742,17 +708,13 @@ func TestDispatch_migrateKDBX_writesBinaryAndSavesKDBX(t *testing.T) {
 	initGitRepo(t, cfg.DataDir)
 
 	ctx := context.Background()
-	if err := c.st.Add(ctx, "finance/notes", "password: supersecret\nline1\nline2"); err != nil {
-		t.Fatalf("Add text entry: %v", err)
-	}
+	seedGeheim(t, cfg, "finance/notes", []byte("password: supersecret\nline1\nline2"))
 
 	srcBinary := filepath.Join(t.TempDir(), "blob.bin")
 	if err := os.WriteFile(srcBinary, []byte{7, 8, 9}, 0o600); err != nil {
 		t.Fatalf("write binary source: %v", err)
 	}
-	if err := c.st.Import(ctx, srcBinary, "bin/blob.bin", false); err != nil {
-		t.Fatalf("Import binary: %v", err)
-	}
+	seedGeheimFile(t, cfg, srcBinary, "bin/blob.bin")
 
 	dbPath := filepath.Join(t.TempDir(), "master")
 	if err := os.WriteFile(dbPath, []byte("placeholder"), 0o600); err != nil {

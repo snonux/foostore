@@ -65,13 +65,15 @@ var SearchActions = map[string]store.Action{
 //
 // st is declared as backend.Backend (interface) rather than *store.Store
 // (concrete type) so that alternative backends (e.g. KeePass) can be swapped
-// in without touching the dispatch or shell-loop logic. The current geheim
-// backend is *store.Store, which satisfies Backend via the compile-time check
-// in internal/backend/backend.go.
+// in without touching the dispatch or shell-loop logic. The read-only legacy
+// geheim backend is *store.Store, which satisfies Backend via the compile-time
+// check in internal/backend/backend.go; its write methods return
+// store.ErrReadOnly, which dispatch surfaces as a WARN line and exit code 1.
 //
 // g is declared as Gitter (defined in git.go in this package) rather than
 // *git.Git so that the keepass backend can supply a *git.NoOp when the kdbx
-// file lives outside a git repository. Dispatch code requires no nil checks;
+// file lives outside a git repository, and the geheim backend a *git.ReadOnly
+// that refuses commit/reset/fullcommit. Dispatch code requires no nil checks;
 // it always calls through the interface regardless of whether real git
 // operations or no-ops are performed.
 //
@@ -81,13 +83,13 @@ var SearchActions = map[string]store.Action{
 type CLI struct {
 	cfg              *config.Config
 	st               backend.Backend
-	g                Gitter // real *git.Git or *git.NoOp when kdbx is outside a repo
+	g                Gitter // *git.Git, *git.NoOp (kdbx outside a repo) or *git.ReadOnly (geheim)
 	clip             *clipboard.Clipboard
 	sh               *shell.Shell
 	openKDBX         func(string, string) (migrate.KDBXStore, error)
 	now              func() time.Time
 	lastResult       string // most recent search result description
-	effectiveBackend string // resolved backend: --backend flag > cfg.Backend > "geheim"
+	effectiveBackend string // resolved backend: --backend flag > cfg.Backend > "keepass"
 }
 
 // New initialises all runtime dependencies (config, PIN, cipher, store, git,
@@ -129,7 +131,7 @@ func newCLI(ctx context.Context, backendName, kdbxPath string) (*CLI, error) {
 		cfg.KDBXPath = kdbxPath
 	}
 
-	// Resolve the effective backend: flag overrides config, config defaults to "geheim".
+	// Resolve the effective backend: flag overrides config, config defaults to "keepass".
 	effectiveBackend := resolveBackend(backendName, cfg.Backend)
 
 	st, g, err := buildBackend(ctx, &cfg, effectiveBackend)
@@ -207,8 +209,12 @@ func warn(msg string) { fmt.Fprintf(os.Stderr, "WARN %s\n", msg) }
 // printHelp prints a brief usage summary, mirroring the Ruby CLI#help output.
 func printHelp() {
 	logMsg(`Global flags (must appear before the command):
-  --backend geheim|keepass   select backend (overrides config)
+  --backend keepass|geheim   select backend (overrides config; default keepass)
   --kdbx-path PATH           path to .kdbx file (overrides config, keepass only)
+
+The legacy geheim backend (AES-256-CBC, static IV, no MAC) is read-only:
+add, import, import_r, attach, edit, rm, commit, reset and fullcommit are
+refused. Copy it into KeePass with migrate-kdbx and use the keepass backend.
 
 Commands:
 ls

@@ -1,7 +1,7 @@
 // Package cli — backend factory.
 //
 // This file is responsible for instantiating the correct storage backend
-// (geheim AES-encrypted store or KeePass) and its associated git client based
+// (KeePass, or the read-only legacy geheim store) and its associated git client based
 // on the effective backend name resolved from the --backend flag and config
 // file.  None of the functions here touch the CLI struct or dispatch logic.
 package cli
@@ -53,9 +53,11 @@ func buildBackend(ctx context.Context, cfg *config.Config, effectiveBackend stri
 	}
 }
 
-// buildGeheimBackend initialises the original AES-encrypted geheim backend:
-// reads the PIN, builds the cipher, creates a *store.Store, and points git at
-// cfg.DataDir via buildGeheimGit.
+// buildGeheimBackend initialises the legacy geheim backend READ-ONLY: reads
+// the PIN, builds the cipher, opens a *store.Store (which only ever decrypts)
+// and wraps cfg.DataDir's git client in a git.ReadOnly via buildGeheimGit.
+// Reads, exports and migrate-kdbx work; every write fails with
+// store.ErrReadOnly. A one-line notice on stderr says so up front.
 func buildGeheimBackend(cfg *config.Config) (backend.Backend, Gitter, error) {
 	pin, err := readPIN()
 	if err != nil {
@@ -67,22 +69,21 @@ func buildGeheimBackend(cfg *config.Config) (backend.Backend, Gitter, error) {
 		return nil, nil, fmt.Errorf("initialising cipher: %w", err)
 	}
 
-	g := buildGeheimGit(cfg)
-
-	st, err := store.New(cfg, ciph, g)
+	st, err := store.New(cfg, ciph)
 	if err != nil {
 		return nil, nil, fmt.Errorf("initialising store: %w", err)
 	}
 
-	return st, g, nil
+	warn("geheim backend is read-only (deprecated AES-256-CBC format); run 'foostore migrate-kdbx' and use the keepass backend")
+	return st, buildGeheimGit(cfg), nil
 }
 
-// buildGeheimGit returns a *git.Git pointed at cfg.DataDir.  The geheim data
-// directory is always a git repository (it is the store itself), so a real
-// git client is always appropriate here — unlike the keepass backend which
-// may live outside a repo and needs a NoOp fallback.
+// buildGeheimGit returns a git.ReadOnly over cfg.DataDir. The geheim data
+// directory is always a git repository (it is the store itself), so status and
+// sync run real git; commit, reset and fullcommit are refused with
+// store.ErrReadOnly because the store must not change any more.
 func buildGeheimGit(cfg *config.Config) Gitter {
-	return git.New(cfg.DataDir)
+	return git.NewReadOnly(git.New(cfg.DataDir), store.ErrReadOnly)
 }
 
 // buildKeepassBackend reads the KeePass passphrase and optional key-file bytes,

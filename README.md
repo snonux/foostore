@@ -2,7 +2,9 @@
 
 # foostore
 
-This is an humble Go tool for text and binary document encryption. The default backend is a KeePass database (`.kdbx`, password plus optional key file). The original backend (`geheim`) stores AES-256-CBC encrypted `.index`/`.data` pairs in a Git repository, with the initialization vector generated from a user input PIN. Note that the legacy CBC format has no authentication tag, so it should not be used for new infrastructure secrets.
+This is an humble Go tool for text and binary document encryption. The default backend is a KeePass database (`.kdbx`, password plus optional key file).
+
+The original backend (`geheim`) stores AES-256-CBC encrypted `.index`/`.data` pairs in a Git repository, with a static initialization vector derived from a user input PIN and no authentication tag (equal plaintext prefixes give equal ciphertext, and tampering goes undetected). It is therefore **read-only and deprecated**: with `--backend geheim` (or `"backend": "geheim"` in the config) you can still read, search, export, open and migrate (`ls`, `search`, `cat`/`get`, `paste`, `export`, `pathexport`, `open`, `attachments`, `status`, `sync`, `shred`, `migrate-kdbx`), but every command that would encrypt or write geheim data (`add`, `import`, `import_r`, `attach`, `edit`, `rm`, `commit`, `reset`, `fullcommit`, and the picker's edit action) is refused with an error. Copy an existing geheim store into KeePass with `foostore --backend geheim migrate-kdbx` and use the keepass backend from then on.
 
 This is for my own use. So the documentation here may be lacking. But feel free to try out yourself or ask!
 
@@ -103,7 +105,7 @@ In interactive shell mode (`foostore` with no arguments), pressing `Enter` on an
 - `Ctrl-T`: `cat` selected entry
 - `Ctrl-Y`: `paste` selected entry
 - `Ctrl-O`: `open` selected entry
-- `Ctrl-E`: `edit` selected entry
+- `Ctrl-E`: `edit` selected entry (refused on the read-only geheim backend)
 - `Esc`: cancel picker
 
 The preview is metadata-only (description/type/hash suffix). Decrypted secret content is not shown in the picker preview.

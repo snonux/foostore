@@ -8,6 +8,13 @@ import (
 	"strings"
 )
 
+// CheckWritable reports nil: the KeePass backend accepts writes (unlike the
+// read-only legacy geheim store). op is unused; it only names the operation in
+// a refusal.
+func (b *Backend) CheckWritable(_ string) error {
+	return nil
+}
+
 // Add creates or updates a KeePass entry from plaintext data.
 //
 // Attachment detection: if the last path component does not match any existing

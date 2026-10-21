@@ -64,3 +64,16 @@ func (n *NoOp) Sync(_ context.Context, _ []string) error {
 	fmt.Printf("> %s\n", noOpMessage)
 	return nil
 }
+
+// FullCommit mirrors (*Git).FullCommit by running the no-op Sync, Commit and
+// Sync in turn, so the user sees the same three skip messages as before
+// fullcommit moved onto the git types.
+func (n *NoOp) FullCommit(ctx context.Context, syncRepos []string) error {
+	if err := n.Sync(ctx, syncRepos); err != nil {
+		return err
+	}
+	if err := n.Commit(ctx); err != nil {
+		return err
+	}
+	return n.Sync(ctx, syncRepos)
+}

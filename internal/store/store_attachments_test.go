@@ -6,25 +6,24 @@ import (
 )
 
 func TestListAttachments_geheim(t *testing.T) {
-	ctx, st, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, st, _, _ := testSetup(t)
 
-	if err := st.Add(ctx, "keys/foo.txt", "parent notes"); err != nil {
-		t.Fatalf("Add parent: %v", err)
+	if err := seedAdd(t, st, "keys/foo.txt", "parent notes"); err != nil {
+		t.Fatalf("seeding parent: %v", err)
 	}
-	if err := st.Import(ctx, writeTempFile(t, []byte("bin1")), "keys/foo.txt/one.bin", true); err != nil {
-		t.Fatalf("Import one.bin: %v", err)
+	if err := seedImport(t, st, writeTempFile(t, []byte("bin1")), "keys/foo.txt/one.bin"); err != nil {
+		t.Fatalf("seeding one.bin: %v", err)
 	}
-	if err := st.Import(ctx, writeTempFile(t, []byte("bin2")), "keys/foo.txt/two.bin", true); err != nil {
-		t.Fatalf("Import two.bin: %v", err)
+	if err := seedImport(t, st, writeTempFile(t, []byte("bin2")), "keys/foo.txt/two.bin"); err != nil {
+		t.Fatalf("seeding two.bin: %v", err)
 	}
 	// Nested binary under a different parent segment must not appear.
-	if err := st.Import(ctx, writeTempFile(t, []byte("bin3")), "keys/foo.txt/sub/three.bin", true); err != nil {
-		t.Fatalf("Import nested: %v", err)
+	if err := seedImport(t, st, writeTempFile(t, []byte("bin3")), "keys/foo.txt/sub/three.bin"); err != nil {
+		t.Fatalf("seeding nested: %v", err)
 	}
 	// Text child must not appear.
-	if err := st.Add(ctx, "keys/foo.txt/readme.md", "child text"); err != nil {
-		t.Fatalf("Add text child: %v", err)
+	if err := seedAdd(t, st, "keys/foo.txt/readme.md", "child text"); err != nil {
+		t.Fatalf("seeding text child: %v", err)
 	}
 
 	names, err := st.ListAttachments(ctx, "keys/foo.txt")
@@ -40,7 +39,7 @@ func TestListAttachments_geheim(t *testing.T) {
 }
 
 func TestListAttachments_geheim_missingParent(t *testing.T) {
-	ctx, st, _, _, _ := testSetup(t)
+	ctx, st, _, _ := testSetup(t)
 
 	names, err := st.ListAttachments(ctx, "keys/missing")
 	if err != nil {
@@ -52,7 +51,7 @@ func TestListAttachments_geheim_missingParent(t *testing.T) {
 }
 
 func TestListAttachments_geheim_emptyParent(t *testing.T) {
-	ctx, st, _, _, _ := testSetup(t)
+	ctx, st, _, _ := testSetup(t)
 
 	if _, err := st.ListAttachments(ctx, ""); err == nil {
 		t.Fatal("expected error for empty parent")

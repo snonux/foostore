@@ -116,8 +116,9 @@ func defaultConfigWithHome(home string) Config {
 		SyncRepos:         []string{"git1", "git2"},
 
 		// Backend defaults to "keepass" so new users get the KeePass backend
-		// out of the box.  Existing geheim users must set backend="geheim" in
-		// ~/.config/foostore.json to keep their existing behaviour.
+		// out of the box.  Existing geheim users set backend="geheim" in
+		// ~/.config/foostore.json only to read their legacy store (it is
+		// read-only) and copy it into KeePass with migrate-kdbx.
 		// KDBXPath and KDBXPassFile defaults mirror the migrate-kdbx command
 		// at internal/cli/migrate_kdbx.go so users who already use that command
 		// have zero additional configuration to provide.

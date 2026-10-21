@@ -154,7 +154,7 @@ func TestLoadIndexCorrupted(t *testing.T) {
 	}
 }
 
-func TestLoadIndexMissingEncryptor(t *testing.T) {
+func TestLoadIndexMissingDecryptor(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	indexPath := filepath.Join(dir, "entry.index")
@@ -164,10 +164,10 @@ func TestLoadIndexMissingEncryptor(t *testing.T) {
 
 	_, err := loadIndex(ctx, indexPath, dir, nil)
 	if err == nil {
-		t.Fatal("loadIndex with nil encryptor: expected error, got nil")
+		t.Fatal("loadIndex with nil decryptor: expected error, got nil")
 	}
-	if !strings.Contains(err.Error(), "missing encryptor") {
-		t.Fatalf("loadIndex error = %q; want missing encryptor", err.Error())
+	if !strings.Contains(err.Error(), "missing decryptor") {
+		t.Fatalf("loadIndex error = %q; want missing decryptor", err.Error())
 	}
 }
 

@@ -1,16 +1,22 @@
-// Package store manages the foostore secret store on disk.
-// It mirrors the Geheim class from the Ruby reference (geheim.rb lines 341-549),
-// providing add/import/remove/search/export operations over the encrypted file pairs
-// (.index + .data) stored in cfg.DataDir.
+// Package store manages the legacy geheim secret store on disk.
+// It mirrors the read side of the Geheim class from the Ruby reference
+// (geheim.rb lines 341-549): walking, searching, decrypting and exporting the
+// encrypted file pairs (.index + .data) stored in cfg.DataDir.
+//
+// The geheim format (AES-256-CBC, static PIN-derived IV, no MAC) is READ-ONLY:
+// every operation that would encrypt or write store data returns ErrReadOnly,
+// pointing the user at `foostore migrate-kdbx` and the keepass backend. The
+// package also hosts the cross-backend value types (Index, Data, Action,
+// PickerResult) used by the KeePass backend.
 //
 // The package is split into focused files:
-//   - store.go        — Store type, constructor, walk/search (core business logic)
-//   - store_crud.go   — add/import/remove/buildPair (mutation operations)
-//   - store_picker.go — fzf/picker types, Fzf/FzfInteractive, key parsing
-//   - store_shred.go  — ShredFile, ShredAllExported (secure deletion)
-//   - data.go         — Data struct: encrypt/decrypt/export/reimport
-//   - index.go        — Index struct: load, commit, remove, sort
-//   - dependencies.go — Encryptor and Committer interfaces
+//   - store.go          — Store type, constructor, walk/search (core read logic)
+//   - store_readonly.go — ErrReadOnly and the refused write operations
+//   - store_picker.go   — fzf/picker types, Fzf/FzfInteractive, key parsing
+//   - store_shred.go    — ShredFile, ShredAllExported (secure deletion of exports)
+//   - data.go           — Data struct: decrypt/export/reimport (via WriteBack)
+//   - index.go          — Index struct: load, binary heuristic, sort
+//   - dependencies.go   — Decryptor interface
 package store
 
 import (
@@ -40,25 +46,31 @@ const (
 	ActionEdit                     // export, edit in external editor, reimport
 )
 
-// Store provides all secret-store operations.
+// Store provides the read-only geheim secret-store operations.
+// It holds only a Decryptor and no git client: nothing in the store can
+// encrypt or stage new data (see store_readonly.go).
 // regexCache avoids recompiling the same search-term regexp on every WalkIndexes call.
 type Store struct {
 	cfg        *config.Config
-	cipher     Encryptor
-	git        Committer
+	cipher     Decryptor
 	regexCache map[string]*regexp.Regexp
 }
 
-// New creates a Store, ensuring cfg.DataDir exists on disk.
-func New(cfg *config.Config, cipher Encryptor, g Committer) (*Store, error) {
-	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
-		return nil, fmt.Errorf("creating data directory %q: %w", cfg.DataDir, err)
+// New creates a read-only Store over cfg.DataDir. The directory must already
+// exist: a read-only store has nothing to read from an empty location, and
+// creating it would be a write.
+func New(cfg *config.Config, cipher Decryptor) (*Store, error) {
+	info, err := os.Stat(cfg.DataDir)
+	if err != nil {
+		return nil, fmt.Errorf("opening geheim data directory %q: %w", cfg.DataDir, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("opening geheim data directory %q: not a directory", cfg.DataDir)
 	}
 
 	return &Store{
 		cfg:        cfg,
 		cipher:     cipher,
-		git:        g,
 		regexCache: make(map[string]*regexp.Regexp),
 	}, nil
 }
@@ -66,6 +78,9 @@ func New(cfg *config.Config, cipher Encryptor, g Committer) (*Store, error) {
 // HashPath computes the SHA-256 hex digest of each "/"-separated path component
 // and rejoins them with "/". Double slashes are normalised before splitting.
 // This mirrors Ruby's Geheim#hash_path method exactly.
+// internal/store/storetest duplicates this for fixtures (it cannot import
+// store without an import cycle in store's own tests); every read test
+// proves the two agree.
 func (s *Store) HashPath(path string) string {
 	// Normalise double slashes the same way the Ruby reference does.
 	normalised := strings.ReplaceAll(path, "//", "/")
@@ -137,30 +152,24 @@ func (s *Store) processIndexFile(ctx context.Context, path, searchTerm string, r
 }
 
 // LoadData decrypts and returns the .data payload for the given index entry.
-// The returned Data.WriteBack is populated with the geheim re-encrypt path so
-// that ReimportAfterExport encrypts and git-stages the file via Commit, exactly
-// as before the WriteBack hook was introduced.
+// migrate-kdbx reads every entry through this method.
+//
+// The returned Data.WriteBack refuses with ErrReadOnly. The edit action is
+// already refused by Search before anything is exported; the refusing hook is
+// defence in depth for any other caller that tries ReimportAfterExport on
+// geheim data.
 func (s *Store) LoadData(ctx context.Context, idx *Index) (*Data, error) {
 	if idx == nil {
 		return nil, fmt.Errorf("loading data: nil index")
 	}
 
-	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher, s.git)
+	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher)
 	if err != nil {
 		return nil, err
 	}
 
-	// Populate WriteBack so that ReimportAfterExport uses the standard
-	// encrypt-and-git-stage path rather than relying on ReimportAfterExport's
-	// built-in Commit fallback. This makes the hook explicit and keeps
-	// backend-specific reimport logic out of the Data struct itself
-	// (Open/Closed principle). d.Content is already set by ReimportAfterExport
-	// before calling WriteBack, so no assignment is needed here.
-	d.WriteBack = func(newContent []byte) error {
-		// newContent is intentionally ignored here: ReimportAfterExport already
-		// assigned it to d.Content before calling WriteBack, and Commit reads
-		// d.Content directly.
-		return d.Commit(ctx, true)
+	d.WriteBack = func([]byte) error {
+		return refuseWrite("edit")
 	}
 
 	return d, nil
@@ -174,6 +183,10 @@ func (s *Store) LoadData(ctx context.Context, idx *Index) (*Data, error) {
 // The optional onMatch callback lets callers handle presentation concerns
 // (for example, printing idx.String()) outside the store layer.
 // Returns the sorted list of matching indexes for the caller's use.
+//
+// ActionEdit is refused with ErrReadOnly before the store is walked, so no
+// entry is exported to plaintext or opened in an editor whose changes could
+// not be saved back.
 func (s *Store) Search(
 	ctx context.Context,
 	searchTerm string,
@@ -181,6 +194,10 @@ func (s *Store) Search(
 	actionFn func(context.Context, *Index, *Data) error,
 	onMatch func(*Index),
 ) ([]*Index, error) {
+	if action == ActionEdit {
+		return nil, refuseWrite("edit")
+	}
+
 	var indexes IndexSlice
 	if err := s.WalkIndexes(ctx, searchTerm, func(idx *Index) error {
 		indexes = append(indexes, idx)
@@ -217,11 +234,10 @@ func (s *Store) applyAction(ctx context.Context, idx *Index, action Action, acti
 	case ActionPathExport:
 		return s.actionExport(ctx, idx, true)
 	default:
-		// ActionPaste, ActionOpen, ActionEdit — require external tools;
-		// delegate to the caller-supplied callback.
-		// Use s.LoadData (exported) rather than the bare loadData so that
-		// WriteBack is populated, enabling ReimportAfterExport (ActionEdit)
-		// to encrypt and git-stage changes via the standard hook path.
+		// ActionPaste, ActionOpen — require external tools; delegate to the
+		// caller-supplied callback. (ActionEdit never gets here: Search
+		// refuses it up front.) s.LoadData is used so the refusing WriteBack
+		// hook is attached to the Data handed to the callback.
 		if actionFn != nil {
 			d, err := s.LoadData(ctx, idx)
 			if err != nil {
@@ -240,7 +256,7 @@ func (s *Store) actionCat(ctx context.Context, idx *Index) error {
 		fmt.Println("Not displaying/pasting binary data!")
 		return nil
 	}
-	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher, s.git)
+	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher)
 	if err != nil {
 		return err
 	}
@@ -252,7 +268,7 @@ func (s *Store) actionCat(ctx context.Context, idx *Index) error {
 // When fullPath is true the full description is used as the destination path;
 // when false only the basename is used (matching Ruby's :export vs :pathexport).
 func (s *Store) actionExport(ctx context.Context, idx *Index, fullPath bool) error {
-	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher, s.git)
+	d, err := loadData(ctx, filepath.Join(s.cfg.DataDir, idx.DataFile), s.cipher)
 	if err != nil {
 		return err
 	}

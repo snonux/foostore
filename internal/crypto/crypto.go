@@ -1,7 +1,13 @@
 // Package crypto provides AES-256-CBC encryption and decryption primitives
-// for geheim. The implementation is byte-identical to Ruby's OpenSSL
-// AES-256-CBC cipher so that files encrypted by the Ruby CLI can be
+// for the legacy geheim format. The implementation is byte-identical to Ruby's
+// OpenSSL AES-256-CBC cipher so that files encrypted by the Ruby CLI can be
 // decrypted by the Go implementation and vice-versa.
+//
+// The geheim format uses a static PIN-derived IV and no MAC (equal plaintext
+// prefixes give equal ciphertext and tampering goes undetected), so foostore
+// treats it as read-only: production code only ever calls Decrypt (the store
+// depends on store.Decryptor). Encrypt is kept for the byte-compatibility tests
+// and for building geheim test fixtures.
 package crypto
 
 import (
@@ -80,6 +86,10 @@ func buildIV(pin, addToIV string) []byte {
 // Encrypt encrypts plaintext using AES-256-CBC with PKCS7 padding and returns
 // the raw binary ciphertext (no base64 encoding). PKCS7 always adds a full
 // extra block when the plaintext length is already a multiple of 16.
+//
+// Encrypt is not used by any foostore command any more (the geheim backend is
+// read-only); it exists for the Ruby byte-compatibility tests and for tests that
+// need geheim fixtures to decrypt.
 func (c *Cipher) Encrypt(plaintext []byte) ([]byte, error) {
 	padded := pkcs7Pad(plaintext, defaultBlockSize)
 

@@ -1,29 +1,29 @@
-// store_test.go provides integration-level tests for the Store type.
-// All tests use temporary directories and a real crypto.Cipher so that
-// the encrypt/decrypt round-trip is exercised end-to-end.
-// Tests that exercise git Add/Remove initialise a real git repo in the temp dir.
+// store_test.go provides integration-level tests for the read-only Store.
+// All tests use temporary directories and a real crypto.Cipher. Because the
+// store can no longer write geheim data, fixtures are written with
+// internal/store/storetest (the old on-disk layout) and then read back through
+// the Store, exercising the real decrypt path end-to-end.
 package store
 
 import (
 	"context"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/snonux/foostore/internal/config"
 	"github.com/snonux/foostore/internal/crypto"
-	"github.com/snonux/foostore/internal/git"
+	"github.com/snonux/foostore/internal/store/storetest"
 )
 
 // --- test helpers ------------------------------------------------------------
 
 // testSetup creates temporary dataDir/exportDir/keyFile, builds a Cipher and a
-// Store, and returns them ready for use. The temp dirs are cleaned up
-// automatically by the testing framework.
-func testSetup(t *testing.T) (context.Context, *Store, *config.Config, *crypto.Cipher, *git.Git) {
+// read-only Store, and returns them ready for use. The temp dirs are cleaned
+// up automatically by the testing framework.
+func testSetup(t *testing.T) (context.Context, *Store, *config.Config, *crypto.Cipher) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -48,29 +48,34 @@ func testSetup(t *testing.T) (context.Context, *Store, *config.Config, *crypto.C
 		AddToIV:   "Hello world",
 	}
 
-	g := git.New(dataDir)
-	store, err := New(cfg, c, g)
+	store, err := New(cfg, c)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
 
-	return ctx, store, cfg, c, g
+	return ctx, store, cfg, c
 }
 
-// initGitRepo runs "git init" and sets a user identity so that git commit works.
-func initGitRepo(t *testing.T, dir string) {
+// seedAdd writes a geheim fixture entry (what the removed Store.Add used to
+// produce) into s's data directory, encrypted with s's own cipher.
+func seedAdd(t *testing.T, s *Store, description, data string) error {
 	t.Helper()
-	cmds := [][]string{
-		{"git", "init", dir},
-		{"git", "-C", dir, "config", "user.email", "test@example.com"},
-		{"git", "-C", dir, "config", "user.name", "Test"},
+	enc, ok := s.cipher.(storetest.Encrypter)
+	if !ok {
+		t.Fatalf("test store cipher %T cannot encrypt fixtures", s.cipher)
 	}
-	for _, args := range cmds {
-		c := exec.Command(args[0], args[1:]...)
-		if out, err := c.CombinedOutput(); err != nil {
-			t.Fatalf("%v: %v\n%s", args, err, out)
-		}
+	return storetest.WriteEntry(s.cfg.DataDir, enc, description, []byte(data))
+}
+
+// seedImport writes the content of srcPath as a geheim fixture entry under
+// destPath (what the removed Store.Import used to produce).
+func seedImport(t *testing.T, s *Store, srcPath, destPath string) error {
+	t.Helper()
+	content, err := os.ReadFile(srcPath)
+	if err != nil {
+		return err
 	}
+	return seedAdd(t, s, destPath, string(content))
 }
 
 // --- TestHashPath ------------------------------------------------------------
@@ -81,7 +86,7 @@ func initGitRepo(t *testing.T, dir string) {
 //	echo -n "foo" | sha256sum
 //	echo -n "bar" | sha256sum
 func TestHashPath(t *testing.T) {
-	_, store, _, _, _ := testSetup(t)
+	_, store, _, _ := testSetup(t)
 
 	fooHash := "2c26b46b68ffc68ff99b453c1d30413413422d706483bfa0f98a5e886266e7ae"
 	barHash := "fcde2b2edba56bf408601fb721fe9b5c338d10ee429ea04fae5511b68fbf8fb9"
@@ -106,19 +111,18 @@ func TestHashPath(t *testing.T) {
 	}
 }
 
-// --- TestAddAndSearch --------------------------------------------------------
+// --- TestWalkAndLoadFixture -------------------------------------------------
 
-// TestAddAndSearch adds an entry, then walks indexes to verify the description
-// and content are round-tripped correctly through encryption.
-func TestAddAndSearch(t *testing.T) {
-	ctx, store, cfg, c, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+// TestWalkAndLoadFixture seeds a geheim entry, then walks indexes to verify the
+// description and content decrypt correctly through the read-only Store.
+func TestWalkAndLoadFixture(t *testing.T) {
+	ctx, store, cfg, c := testSetup(t)
 
 	description := "my/secret/note"
 	content := "super secret content\nline two\n"
 
-	if err := store.Add(ctx, description, content); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, description, content); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	var found []*Index
@@ -139,7 +143,7 @@ func TestAddAndSearch(t *testing.T) {
 	}
 
 	dataPath := filepath.Join(cfg.DataDir, idx.DataFile)
-	d, err := loadData(ctx, dataPath, c, nil)
+	d, err := loadData(ctx, dataPath, c)
 	if err != nil {
 		t.Fatalf("loadData: %v", err)
 	}
@@ -150,11 +154,10 @@ func TestAddAndSearch(t *testing.T) {
 
 // --- TestSearchFilter --------------------------------------------------------
 
-// TestSearchFilter adds multiple entries and confirms that WalkIndexes filters
+// TestSearchFilter seeds multiple entries and confirms that WalkIndexes filters
 // correctly by regex search term.
 func TestSearchFilter(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
 	entries := map[string]string{
 		"alpha/secret":   "data alpha",
@@ -162,8 +165,8 @@ func TestSearchFilter(t *testing.T) {
 		"gamma/password": "data gamma",
 	}
 	for desc, data := range entries {
-		if err := store.Add(ctx, desc, data); err != nil {
-			t.Fatalf("Add %q: %v", desc, err)
+		if err := seedAdd(t, store, desc, data); err != nil {
+			t.Fatalf("seeding fixture %q: %v", desc, err)
 		}
 	}
 
@@ -185,58 +188,12 @@ func TestSearchFilter(t *testing.T) {
 	}
 }
 
-// --- TestImport --------------------------------------------------------------
-
-// TestImport creates a temporary source file, imports it into the store, then
-// verifies the entry is discoverable and has the correct content.
-func TestImport(t *testing.T) {
-	ctx, store, cfg, c, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	srcDir := t.TempDir()
-	srcPath := filepath.Join(srcDir, "secret.txt")
-	wantContent := "imported secret content\n"
-	if err := os.WriteFile(srcPath, []byte(wantContent), 0o600); err != nil {
-		t.Fatalf("writing source file: %v", err)
-	}
-
-	destPath := "imported/secret.txt"
-	if err := store.Import(ctx, srcPath, destPath, false); err != nil {
-		t.Fatalf("Import: %v", err)
-	}
-
-	var found []*Index
-	if err := store.WalkIndexes(ctx, "", func(idx *Index) error {
-		found = append(found, idx)
-		return nil
-	}); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-
-	if len(found) != 1 {
-		t.Fatalf("expected 1 entry after import; got %d", len(found))
-	}
-	if found[0].Description != destPath {
-		t.Errorf("Description = %q; want %q", found[0].Description, destPath)
-	}
-
-	dataPath := filepath.Join(cfg.DataDir, found[0].DataFile)
-	d, err := loadData(ctx, dataPath, c, nil)
-	if err != nil {
-		t.Fatalf("loadData: %v", err)
-	}
-	if string(d.Content) != wantContent {
-		t.Errorf("Content = %q; want %q", d.Content, wantContent)
-	}
-}
-
 // --- TestExport --------------------------------------------------------------
 
-// TestExport imports a file and exports it to the export directory, verifying
+// TestExport seeds an entry from a file and exports it to the export directory, verifying
 // the exported file has the correct content.
 func TestExport(t *testing.T) {
-	ctx, store, cfg, c, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, cfg, c := testSetup(t)
 
 	wantContent := "exported content\n"
 	srcDir := t.TempDir()
@@ -246,8 +203,8 @@ func TestExport(t *testing.T) {
 	}
 
 	destPath := "docs/note.txt"
-	if err := store.Import(ctx, srcPath, destPath, false); err != nil {
-		t.Fatalf("Import: %v", err)
+	if err := seedImport(t, store, srcPath, destPath); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	var idx *Index
@@ -255,11 +212,11 @@ func TestExport(t *testing.T) {
 		t.Fatalf("WalkIndexes: %v", err)
 	}
 	if idx == nil {
-		t.Fatal("no index found after import")
+		t.Fatal("no index found after seeding")
 	}
 
 	dataPath := filepath.Join(cfg.DataDir, idx.DataFile)
-	d, err := loadData(ctx, dataPath, c, nil)
+	d, err := loadData(ctx, dataPath, c)
 	if err != nil {
 		t.Fatalf("loadData: %v", err)
 	}
@@ -283,7 +240,7 @@ func TestExport(t *testing.T) {
 // TestWalkIndexesInvalidRegex confirms that WalkIndexes returns an error when
 // the search term is not a valid regular expression.
 func TestWalkIndexesInvalidRegex(t *testing.T) {
-	ctx, store, _, _, _ := testSetup(t)
+	ctx, store, _, _ := testSetup(t)
 
 	err := store.WalkIndexes(ctx, "[invalid", func(*Index) error { return nil })
 	if err == nil {
@@ -291,24 +248,11 @@ func TestWalkIndexesInvalidRegex(t *testing.T) {
 	}
 }
 
-// --- TestImportMissingSourceFile ---------------------------------------------
-
-// TestImportMissingSourceFile confirms that Import returns an error when the
-// source file does not exist.
-func TestImportMissingSourceFile(t *testing.T) {
-	ctx, store, _, _, _ := testSetup(t)
-
-	err := store.Import(ctx, "/nonexistent/path/secret.txt", "dest/secret.txt", false)
-	if err == nil {
-		t.Error("Import with missing source file: expected error, got nil")
-	}
-}
-
 // --- TestHashPathEdgeCases ---------------------------------------------------
 
 // TestHashPathEdgeCases exercises edge inputs: empty string and a lone slash.
 func TestHashPathEdgeCases(t *testing.T) {
-	_, store, _, _, _ := testSetup(t)
+	_, store, _, _ := testSetup(t)
 
 	// Empty string — HashPath("") should return sha256("") without panicking.
 	got := store.HashPath("")
@@ -324,65 +268,16 @@ func TestHashPathEdgeCases(t *testing.T) {
 	}
 }
 
-// --- TestRemoveEntry ---------------------------------------------------------
-
-// TestRemoveEntry adds an entry, commits it so that git rm works, then removes
-// it and confirms WalkIndexes no longer returns it.
-func TestRemoveEntry(t *testing.T) {
-	ctx, store, cfg, _, g := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	if err := store.Add(ctx, "removable/entry", "some data"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-
-	// Commit staged files so git rm can find them.
-	if err := g.Commit(ctx); err != nil {
-		t.Fatalf("git Commit: %v", err)
-	}
-
-	// Confirm the entry exists.
-	count := 0
-	if err := store.WalkIndexes(ctx, "", func(*Index) error { count++; return nil }); err != nil {
-		t.Fatalf("WalkIndexes before remove: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected 1 entry before remove; got %d", count)
-	}
-
-	// Locate the index and remove both files directly (bypass interactive prompt).
-	var idx *Index
-	_ = store.WalkIndexes(ctx, "", func(i *Index) error { idx = i; return nil })
-
-	d := &Data{DataPath: filepath.Join(cfg.DataDir, idx.DataFile)}
-	if err := d.Remove(ctx, g); err != nil {
-		t.Fatalf("Data.Remove: %v", err)
-	}
-	if err := idx.Remove(ctx, g); err != nil {
-		t.Fatalf("Index.Remove: %v", err)
-	}
-
-	// Confirm the entry is gone.
-	count = 0
-	if err := store.WalkIndexes(ctx, "", func(*Index) error { count++; return nil }); err != nil {
-		t.Fatalf("WalkIndexes after remove: %v", err)
-	}
-	if count != 0 {
-		t.Errorf("expected 0 entries after remove; got %d", count)
-	}
-}
-
 // --- TestSearch --------------------------------------------------------------
 
-// TestSearch adds two entries, then calls Search with ActionNone and verifies
+// TestSearch seeds two entries, then calls Search with ActionNone and verifies
 // both descriptions are returned sorted without store-layer stdout side effects.
 func TestSearch(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
 	for _, desc := range []string{"zebra/entry", "apple/entry"} {
-		if err := store.Add(ctx, desc, "data"); err != nil {
-			t.Fatalf("Add %q: %v", desc, err)
+		if err := seedAdd(t, store, desc, "data"); err != nil {
+			t.Fatalf("seeding fixture %q: %v", desc, err)
 		}
 	}
 
@@ -420,11 +315,10 @@ func TestSearch(t *testing.T) {
 // TestSearchActionCat verifies that Search with ActionCat prints decrypted
 // content to stdout (we capture os.Stdout via a temp file redirect).
 func TestSearchActionCat(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
-	if err := store.Add(ctx, "my/note.txt", "hello cat content\n"); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "my/note.txt", "hello cat content\n"); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	// Redirect stdout to capture output.
@@ -459,12 +353,11 @@ func TestSearchActionCat(t *testing.T) {
 // TestSearchActionCatBinarySkip confirms that ActionCat prints a skip message
 // rather than binary content when the description implies a binary file.
 func TestSearchActionCatBinarySkip(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
 	// A .jpg description is detected as binary by IsBinary().
-	if err := store.Add(ctx, "photo.jpg", "\x89PNG\r\n\x1a\n"); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "photo.jpg", "\x89PNG\r\n\x1a\n"); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	// Capture stdout to verify the skip message is printed.
@@ -499,7 +392,7 @@ func TestSearchActionCatBinarySkip(t *testing.T) {
 // TestShredAllExported writes two files to the export dir, calls ShredAllExported,
 // and verifies both files have been removed.
 func TestShredAllExported(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
+	ctx, store, cfg, _ := testSetup(t)
 
 	// Write two plaintext files to the export directory.
 	for _, name := range []string{"secret1.txt", "secret2.txt"} {
@@ -527,12 +420,11 @@ func TestShredAllExported(t *testing.T) {
 // TestSearchActionExport verifies that Search with ActionExport writes the
 // decrypted content to cfg.ExportDir using the basename of the description.
 func TestSearchActionExport(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, cfg, _ := testSetup(t)
 
 	wantContent := "exported via search\n"
-	if err := store.Add(ctx, "docs/report.txt", wantContent); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "docs/report.txt", wantContent); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	results, err := store.Search(ctx, "report.txt", ActionExport, nil, nil)
@@ -554,225 +446,16 @@ func TestSearchActionExport(t *testing.T) {
 	}
 }
 
-// --- TestImportRecursive -----------------------------------------------------
-
-// TestImportRecursive creates a directory tree, imports it, then verifies that
-// all files appear as indexed entries with the correct descriptions and content.
-func TestImportRecursive(t *testing.T) {
-	ctx, store, cfg, c, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	// Build a two-level source tree.
-	srcRoot := t.TempDir()
-	files := map[string]string{
-		"top.txt":        "top level content\n",
-		"sub/nested.txt": "nested content\n",
-	}
-	for rel, content := range files {
-		full := filepath.Join(srcRoot, rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-			t.Fatalf("mkdir: %v", err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatalf("writing %q: %v", rel, err)
-		}
-	}
-
-	if err := store.ImportRecursive(ctx, srcRoot, "backup"); err != nil {
-		t.Fatalf("ImportRecursive: %v", err)
-	}
-
-	// Both files should now be indexed.
-	found := map[string]*Index{}
-	if err := store.WalkIndexes(ctx, "", func(idx *Index) error {
-		found[idx.Description] = idx
-		return nil
-	}); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-
-	if len(found) != 2 {
-		t.Fatalf("expected 2 indexed entries; got %d", len(found))
-	}
-
-	// Verify content round-trips correctly.
-	for desc, wantContent := range map[string]string{
-		"backup/top.txt":        "top level content\n",
-		"backup/sub/nested.txt": "nested content\n",
-	} {
-		idx, ok := found[desc]
-		if !ok {
-			t.Errorf("entry %q not found; found: %v", desc, func() []string {
-				keys := make([]string, 0, len(found))
-				for k := range found {
-					keys = append(keys, k)
-				}
-				return keys
-			}())
-			continue
-		}
-		d, err := loadData(ctx, filepath.Join(cfg.DataDir, idx.DataFile), c, nil)
-		if err != nil {
-			t.Fatalf("loadData for %q: %v", desc, err)
-		}
-		if string(d.Content) != wantContent {
-			t.Errorf("content for %q = %q; want %q", desc, d.Content, wantContent)
-		}
-	}
-}
-
-// --- TestReimportAfterExport -------------------------------------------------
-
-// TestReimportAfterExport exports an entry, modifies the exported file, then
-// reimports it and verifies the updated content is stored in the encrypted .data file.
-func TestReimportAfterExport(t *testing.T) {
-	ctx, store, cfg, c, g := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	original := "original content\n"
-	if err := store.Add(ctx, "editable/note.txt", original); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-
-	// Locate the entry.
-	var idx *Index
-	if err := store.WalkIndexes(ctx, "", func(i *Index) error { idx = i; return nil }); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-
-	d, err := loadData(ctx, filepath.Join(cfg.DataDir, idx.DataFile), c, g)
-	if err != nil {
-		t.Fatalf("loadData: %v", err)
-	}
-
-	// Export to a temp export dir.
-	if err := d.Export(ctx, cfg.ExportDir, "note.txt"); err != nil {
-		t.Fatalf("Export: %v", err)
-	}
-
-	// Simulate editing the exported file.
-	updated := "updated content after edit\n"
-	if err := os.WriteFile(d.ExportedPath, []byte(updated), 0o600); err != nil {
-		t.Fatalf("updating exported file: %v", err)
-	}
-
-	// Reimport overwrites the encrypted .data with the updated content.
-	if err := d.ReimportAfterExport(ctx); err != nil {
-		t.Fatalf("ReimportAfterExport: %v", err)
-	}
-
-	// Reload from disk and verify the update was persisted.
-	reloaded, err := loadData(ctx, filepath.Join(cfg.DataDir, idx.DataFile), c, nil)
-	if err != nil {
-		t.Fatalf("loadData after reimport: %v", err)
-	}
-	if string(reloaded.Content) != updated {
-		t.Errorf("reimported content = %q; want %q", reloaded.Content, updated)
-	}
-}
-
-// --- TestRemoveInteractive ---------------------------------------------------
-
-// TestRemoveInteractive tests Store.Remove by injecting a strings.Reader as the
-// interactive input (answering "y"). After removal WalkIndexes must find no entries.
-func TestRemoveInteractive(t *testing.T) {
-	ctx, store, cfg, _, g := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	if err := store.Add(ctx, "interactive/remove", "data to delete"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-	if err := g.Commit(ctx); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-
-	// Inject "y\n" as user input to confirm deletion.
-	input := strings.NewReader("y\n")
-	if err := store.Remove(ctx, "interactive/remove", input); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-
-	count := 0
-	if err := store.WalkIndexes(ctx, "", func(*Index) error { count++; return nil }); err != nil {
-		t.Fatalf("WalkIndexes after remove: %v", err)
-	}
-	if count != 0 {
-		t.Errorf("expected 0 entries after removal; got %d", count)
-	}
-}
-
-// --- TestRemoveInteractiveDecline --------------------------------------------
-
-// TestRemoveInteractiveDecline confirms that answering "n" leaves the entry intact.
-func TestRemoveInteractiveDecline(t *testing.T) {
-	ctx, store, cfg, _, g := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	if err := store.Add(ctx, "keep/this", "important data"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-	if err := g.Commit(ctx); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-
-	// Inject "n\n" — user declines deletion.
-	input := strings.NewReader("n\n")
-	if err := store.Remove(ctx, "keep/this", input); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-
-	count := 0
-	if err := store.WalkIndexes(ctx, "", func(*Index) error { count++; return nil }); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("expected 1 entry after decline; got %d", count)
-	}
-}
-
-// --- TestCommitIndexSkipsExisting --------------------------------------------
-
-// TestCommitIndexSkipsExisting verifies that CommitIndex with force=false is a
-// no-op when IndexPath already exists, preserving the original encrypted content.
-func TestCommitIndexSkipsExisting(t *testing.T) {
-	ctx := context.Background()
-	c := newTestIndexCipher(t)
-	dir := t.TempDir()
-
-	indexPath := filepath.Join(dir, "existing.index")
-	sentinel := []byte("original encrypted content")
-	if err := os.WriteFile(indexPath, sentinel, 0o600); err != nil {
-		t.Fatalf("writing sentinel: %v", err)
-	}
-
-	idx := &Index{
-		Description: "should not be written",
-		IndexPath:   indexPath,
-		Hash:        strings.Repeat("0", 64),
-	}
-
-	// force=false must skip writing; passing nil for git since it won't be reached.
-	if err := idx.CommitIndex(ctx, c, nil, false); err != nil {
-		t.Errorf("CommitIndex(force=false) with existing file returned error: %v", err)
-	}
-
-	got, _ := os.ReadFile(indexPath)
-	if string(got) != string(sentinel) {
-		t.Errorf("index file was overwritten: got %q; want %q", got, sentinel)
-	}
-}
-
 // --- TestSearchActionPathExport ----------------------------------------------
 
 // TestSearchActionPathExport verifies that ActionPathExport preserves the full
 // description path (not just the basename) when writing to the export dir.
 func TestSearchActionPathExport(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, cfg, _ := testSetup(t)
 
 	wantContent := "path export content\n"
-	if err := store.Add(ctx, "docs/subdir/report.txt", wantContent); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "docs/subdir/report.txt", wantContent); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	results, err := store.Search(ctx, "report.txt", ActionPathExport, nil, nil)
@@ -799,12 +482,11 @@ func TestSearchActionPathExport(t *testing.T) {
 // TestSearchActionWithCallback verifies that Search passes the correct Index and
 // Data to the actionFn for actions that delegate to the caller (ActionPaste etc.).
 func TestSearchActionWithCallback(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
 	wantContent := "callback content\n"
-	if err := store.Add(ctx, "cb/entry.txt", wantContent); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "cb/entry.txt", wantContent); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	var gotDesc string
@@ -836,11 +518,10 @@ func TestSearchActionWithCallback(t *testing.T) {
 // TestSearchActionNilCallback confirms that passing a nil actionFn for a
 // callback-delegated action (ActionPaste) is handled gracefully without panic.
 func TestSearchActionNilCallback(t *testing.T) {
-	ctx, store, cfg, _, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
+	ctx, store, _, _ := testSetup(t)
 
-	if err := store.Add(ctx, "nil/cb.txt", "data"); err != nil {
-		t.Fatalf("Add: %v", err)
+	if err := seedAdd(t, store, "nil/cb.txt", "data"); err != nil {
+		t.Fatalf("seeding fixture: %v", err)
 	}
 
 	// nil actionFn: applyAction must return nil without calling anything.
@@ -855,7 +536,7 @@ func TestSearchActionNilCallback(t *testing.T) {
 // TestFzfEmpty calls Fzf on an empty store and confirms it returns ("", nil)
 // without attempting to launch fzf.
 func TestFzfEmpty(t *testing.T) {
-	ctx, store, _, _, _ := testSetup(t)
+	ctx, store, _, _ := testSetup(t)
 	// No entries added — Fzf must return immediately.
 	result, err := store.Fzf(ctx)
 	if err != nil {
@@ -978,78 +659,5 @@ func TestBuildFzfArgs_envOverrides(t *testing.T) {
 	}
 	if !strings.Contains(joined, "--color=") {
 		t.Fatalf("expected color option, got: %v", args)
-	}
-}
-
-// --- TestRemoveInteractiveInvalidThenDecline ---------------------------------
-
-// TestRemoveInteractiveInvalidThenDecline exercises the retry loop in
-// confirmAndRemove: an unrecognised answer causes a re-prompt; "n" then exits.
-func TestRemoveInteractiveInvalidThenDecline(t *testing.T) {
-	ctx, store, cfg, _, g := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	if err := store.Add(ctx, "retry/entry", "data"); err != nil {
-		t.Fatalf("Add: %v", err)
-	}
-	if err := g.Commit(ctx); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-
-	// "maybe\n" is not "y" or "n" → retry; "n\n" then declines.
-	input := strings.NewReader("maybe\nn\n")
-	if err := store.Remove(ctx, "retry/entry", input); err != nil {
-		t.Fatalf("Remove: %v", err)
-	}
-
-	// Entry must still be present because deletion was declined.
-	count := 0
-	if err := store.WalkIndexes(ctx, "", func(*Index) error { count++; return nil }); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-	if count != 1 {
-		t.Errorf("expected 1 entry after decline; got %d", count)
-	}
-}
-
-// --- TestImportForceOverwrite ------------------------------------------------
-
-// TestImportForceOverwrite confirms that force=true overwrites an existing entry
-// while force=false (the default) skips it silently.
-func TestImportForceOverwrite(t *testing.T) {
-	ctx, store, cfg, c, _ := testSetup(t)
-	initGitRepo(t, cfg.DataDir)
-
-	srcDir := t.TempDir()
-	src := filepath.Join(srcDir, "f.txt")
-	if err := os.WriteFile(src, []byte("original\n"), 0o600); err != nil {
-		t.Fatalf("write src: %v", err)
-	}
-
-	// First import.
-	if err := store.Import(ctx, src, "force/f.txt", false); err != nil {
-		t.Fatalf("first Import: %v", err)
-	}
-
-	// Overwrite source with new content.
-	if err := os.WriteFile(src, []byte("updated\n"), 0o600); err != nil {
-		t.Fatalf("write updated src: %v", err)
-	}
-
-	// Second import with force=true must overwrite.
-	if err := store.Import(ctx, src, "force/f.txt", true); err != nil {
-		t.Fatalf("second Import (force): %v", err)
-	}
-
-	var idx *Index
-	if err := store.WalkIndexes(ctx, "", func(i *Index) error { idx = i; return nil }); err != nil {
-		t.Fatalf("WalkIndexes: %v", err)
-	}
-	d, err := loadData(ctx, filepath.Join(cfg.DataDir, idx.DataFile), c, nil)
-	if err != nil {
-		t.Fatalf("loadData: %v", err)
-	}
-	if string(d.Content) != "updated\n" {
-		t.Errorf("content after force import = %q; want %q", d.Content, "updated\n")
 	}
 }

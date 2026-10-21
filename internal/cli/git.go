@@ -19,8 +19,10 @@ import (
 )
 
 // Gitter abstracts git operations so that the CLI dispatch logic works
-// identically whether backed by a real git repository (*git.Git) or a no-op
-// stub (*git.NoOp — used when the KeePass database file lives outside a repo).
+// identically whether backed by a real git repository (*git.Git), a no-op
+// stub (*git.NoOp — used when the KeePass database file lives outside a repo)
+// or a refusing wrapper (*git.ReadOnly — used for the read-only geheim store,
+// where commit/reset/fullcommit fail with store.ErrReadOnly).
 type Gitter interface {
 	// Add stages a single file for the next commit.
 	Add(ctx context.Context, filePath string) error
@@ -39,10 +41,15 @@ type Gitter interface {
 
 	// Sync pulls from and pushes to each configured remote repository.
 	Sync(ctx context.Context, syncRepos []string) error
+
+	// FullCommit runs sync → commit → sync (the fullcommit command). It is a
+	// single method so a read-only client can refuse before the first sync.
+	FullCommit(ctx context.Context, syncRepos []string) error
 }
 
-// Compile-time assertions: both concrete git types must satisfy Gitter.
+// Compile-time assertions: all concrete git types must satisfy Gitter.
 // These assertions live in the consumer (cli), not the producer (git),
 // so that internal/git remains free of any dependency on this package.
 var _ Gitter = (*git.Git)(nil)
 var _ Gitter = (*git.NoOp)(nil)
+var _ Gitter = (*git.ReadOnly)(nil)

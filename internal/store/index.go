@@ -1,5 +1,6 @@
-// Package store manages the geheim secret store on disk.
 // index.go represents a decrypted .index file and its associated .data path.
+// Index files are only ever read: the geheim store is read-only, so there is
+// no commit/remove counterpart any more.
 // Each index entry maps a human-readable description to an encrypted .data file,
 // using SHA-256-hashed paths for filenames (mirroring the Ruby Index class).
 package store
@@ -31,16 +32,16 @@ type Index struct {
 // loadIndex decrypts an .index file and builds an Index struct.
 // absoluteIndexPath is the full path to the .index file on disk;
 // dataDir is the root of the secret store (used to compute the relative DataFile).
-func loadIndex(ctx context.Context, absoluteIndexPath, dataDir string, encryptor Encryptor) (*Index, error) {
+func loadIndex(_ context.Context, absoluteIndexPath, dataDir string, decryptor Decryptor) (*Index, error) {
 	ciphertext, err := os.ReadFile(absoluteIndexPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading index file %q: %w", absoluteIndexPath, err)
 	}
 
-	if encryptor == nil {
-		return nil, fmt.Errorf("decrypting index file %q: missing encryptor", absoluteIndexPath)
+	if decryptor == nil {
+		return nil, fmt.Errorf("decrypting index file %q: missing decryptor", absoluteIndexPath)
 	}
-	plain, err := encryptor.Decrypt(ciphertext)
+	plain, err := decryptor.Decrypt(ciphertext)
 	if err != nil {
 		return nil, fmt.Errorf("decrypting index file %q: %w", absoluteIndexPath, err)
 	}
@@ -99,50 +100,6 @@ func (idx *Index) String() string {
 	// Hash[53:63] matches Ruby's @hash[-11...-1] on a 64-char SHA-256 hex string.
 	hashSuffix := idx.Hash[53:63]
 	return fmt.Sprintf("%s; %s...%s\n", idx.Description, binary, hashSuffix)
-}
-
-// CommitIndex encrypts the Description and writes it to IndexPath, then stages
-// the file with git. When force is false and IndexPath already exists the write
-// is silently skipped, matching the Ruby CommitFile#commit_content behaviour and
-// keeping the .index in sync with a skipped .data Commit.
-func (idx *Index) CommitIndex(ctx context.Context, encryptor Encryptor, committer Committer, force bool) error {
-	if !force {
-		if _, err := os.Stat(idx.IndexPath); err == nil {
-			// File already exists; skip without error to keep the index/data pair consistent
-			// when Data.Commit also skipped (force=false with an existing file).
-			fmt.Printf("Warning: %s already exists, skipping (use force to overwrite)\n", idx.IndexPath)
-			return nil
-		}
-	}
-
-	if encryptor == nil {
-		return fmt.Errorf("encrypting index %q: missing encryptor", idx.IndexPath)
-	}
-	ciphertext, err := encryptor.Encrypt([]byte(idx.Description))
-	if err != nil {
-		return fmt.Errorf("encrypting index %q: %w", idx.IndexPath, err)
-	}
-
-	if err := os.WriteFile(idx.IndexPath, ciphertext, 0o600); err != nil {
-		return fmt.Errorf("writing index file %q: %w", idx.IndexPath, err)
-	}
-
-	if committer == nil {
-		return fmt.Errorf("git add index %q: missing committer", idx.IndexPath)
-	}
-	if err := committer.Add(ctx, idx.IndexPath); err != nil {
-		return fmt.Errorf("git add index %q: %w", idx.IndexPath, err)
-	}
-
-	return nil
-}
-
-// Remove stages the .index file for deletion via git rm.
-func (idx *Index) Remove(ctx context.Context, committer Committer) error {
-	if committer == nil {
-		return fmt.Errorf("git remove index %q: missing committer", idx.IndexPath)
-	}
-	return committer.Remove(ctx, idx.IndexPath)
 }
 
 // ---- sort.Interface for []*Index --------------------------------------------

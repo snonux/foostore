@@ -2,10 +2,11 @@
 // It mirrors the Git module from the original Ruby implementation (geheim.rb lines 79-123),
 // running real git subprocesses rather than using a Go git library.
 //
-// The package exposes concrete types (*Git and *NoOp) but does NOT define a
+// The package exposes concrete types (*Git, *NoOp and *ReadOnly) but does NOT define a
 // Gitter interface. Per Go best practices (100 Go Mistakes #6), interfaces
 // belong in the consumer package — the Gitter interface lives in internal/cli,
-// which is the only package that needs to abstract over *Git vs *NoOp.
+// which is the only package that needs to abstract over *Git, *NoOp and
+// *ReadOnly.
 package git
 
 import (
@@ -88,6 +89,20 @@ func (g *Git) Sync(ctx context.Context, syncRepos []string) error {
 	}
 
 	return run(ctx, g.dataDir, "git", "status")
+}
+
+// FullCommit runs the sync → commit → sync sequence behind the fullcommit
+// command: pull/push first so the local store is current, commit, then push
+// the new commit. Living on the git type (rather than in the CLI) lets
+// ReadOnly refuse the whole sequence before any network operation runs.
+func (g *Git) FullCommit(ctx context.Context, syncRepos []string) error {
+	if err := g.Sync(ctx, syncRepos); err != nil {
+		return err
+	}
+	if err := g.Commit(ctx); err != nil {
+		return err
+	}
+	return g.Sync(ctx, syncRepos)
 }
 
 // run executes a git command in the given directory, printing each line of

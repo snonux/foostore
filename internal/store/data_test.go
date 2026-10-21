@@ -1,5 +1,5 @@
 // data_test.go tests Data struct methods: String formatting, Export,
-// ReimportAfterExport, and Commit/loadData round-trip.
+// ReimportAfterExport (WriteBack hook) and the loadData decrypt path.
 package store
 
 import (
@@ -72,13 +72,11 @@ func TestDataString(t *testing.T) {
 	}
 }
 
-// --- TestDataCommitAndLoad ---------------------------------------------------
+// --- TestDataLoad ------------------------------------------------------------
 
-// TestDataCommitAndLoad encrypts content directly and reads it back via
-// loadData, verifying the full encrypt/decrypt round-trip.
-// (Commit is tested in the integration tests that wire up a real git repo;
-// here we test the encrypt+write+decrypt path without git scaffolding.)
-func TestDataCommitAndLoad(t *testing.T) {
+// TestDataLoad encrypts a fixture directly with the cipher and reads it back
+// via loadData, verifying the decrypt path against real ciphertext.
+func TestDataLoad(t *testing.T) {
 	ctx := context.Background()
 	c := newTestCipher(t)
 
@@ -94,7 +92,7 @@ func TestDataCommitAndLoad(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	loaded, err := loadData(ctx, dataPath, c, nil)
+	loaded, err := loadData(ctx, dataPath, c)
 	if err != nil {
 		t.Fatalf("loadData: %v", err)
 	}
@@ -158,7 +156,7 @@ func TestLoadDataMissingFile(t *testing.T) {
 	ctx := context.Background()
 	c := newTestCipher(t)
 
-	_, err := loadData(ctx, "/nonexistent/path/to.data", c, nil)
+	_, err := loadData(ctx, "/nonexistent/path/to.data", c)
 	if err == nil {
 		t.Error("loadData with missing file: expected error, got nil")
 	}
@@ -179,7 +177,7 @@ func TestLoadDataCorrupted(t *testing.T) {
 		t.Fatalf("writing bad file: %v", err)
 	}
 
-	_, err := loadData(ctx, badPath, c, nil)
+	_, err := loadData(ctx, badPath, c)
 	if err == nil {
 		t.Error("loadData with corrupted file: expected error, got nil")
 	}
@@ -205,91 +203,19 @@ func TestDataExportUnwritable(t *testing.T) {
 	}
 }
 
-// --- TestDataCommitSkipsExisting ---------------------------------------------
-
-// TestDataCommitSkipsExisting checks that Commit with force=false is a no-op
-// when the file already exists, printing a warning rather than erroring.
-func TestDataCommitSkipsExisting(t *testing.T) {
-	ctx := context.Background()
-	c := newTestCipher(t)
-	dir := t.TempDir()
-	dataPath := filepath.Join(dir, "existing.data")
-
-	// Write a sentinel file.
-	sentinel := []byte("original")
-	if err := os.WriteFile(dataPath, sentinel, 0o600); err != nil {
-		t.Fatalf("writing sentinel: %v", err)
-	}
-
-	d := &Data{
-		Content:   []byte("new content that should NOT overwrite"),
-		DataPath:  dataPath,
-		encryptor: c,
-	}
-
-	// Commit with force=false must not overwrite and should return before
-	// encrypting or touching git dependencies.
-	err := d.Commit(ctx, false)
-	if err != nil {
-		t.Errorf("Commit(force=false) with existing file returned error: %v", err)
-	}
-
-	// Original content must be unchanged.
-	got, _ := os.ReadFile(dataPath)
-	if string(got) != string(sentinel) {
-		t.Errorf("file was overwritten: got %q; want %q", got, sentinel)
-	}
-}
-
-func TestDataCommitMissingEncryptor(t *testing.T) {
-	ctx := context.Background()
-	dir := t.TempDir()
-	d := &Data{
-		Content:  []byte("content"),
-		DataPath: filepath.Join(dir, "entry.data"),
-	}
-
-	err := d.Commit(ctx, true)
-	if err == nil {
-		t.Fatal("Commit with nil encryptor: expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "missing encryptor") {
-		t.Fatalf("Commit error = %q; want missing encryptor", err.Error())
-	}
-}
-
-func TestDataCommitMissingCommitter(t *testing.T) {
-	ctx := context.Background()
-	c := newTestCipher(t)
-	dir := t.TempDir()
-	d := &Data{
-		Content:   []byte("content"),
-		DataPath:  filepath.Join(dir, "entry.data"),
-		encryptor: c,
-	}
-
-	err := d.Commit(ctx, true)
-	if err == nil {
-		t.Fatal("Commit with nil committer: expected error, got nil")
-	}
-	if !strings.Contains(err.Error(), "missing committer") {
-		t.Fatalf("Commit error = %q; want missing committer", err.Error())
-	}
-}
-
 // --- TestReimportAfterExportWriteBack ----------------------------------------
 
 // writeBackMode selects which sub-case of TestReimportAfterExportWriteBack runs.
 type writeBackMode int
 
 const (
-	modeNoWriteBack    writeBackMode = iota // nil WriteBack → falls back to Commit
+	modeNoWriteBack    writeBackMode = iota // nil WriteBack → entry is not editable
 	modeWriteBack                           // non-nil WriteBack → hook is called
 	modeWriteBackError                      // non-nil WriteBack that returns an error
 )
 
 // TestReimportAfterExportWriteBack exercises three paths through ReimportAfterExport:
-//   - nil WriteBack: falls back to Commit (verified via "missing committer" error)
+//   - nil WriteBack: refused, there is no implicit encrypt-and-commit fallback
 //   - non-nil WriteBack: hook is called with the new content
 //   - non-nil WriteBack that errors: error is propagated to the caller
 //
@@ -301,8 +227,8 @@ func TestReimportAfterExportWriteBack(t *testing.T) {
 		mode          writeBackMode
 	}{
 		{
-			name:          "nil WriteBack uses Commit path",
-			editedContent: "updated via commit path\n",
+			name:          "nil WriteBack is refused",
+			editedContent: "edit that cannot be saved\n",
 			mode:          modeNoWriteBack,
 		},
 		{
@@ -334,7 +260,7 @@ func TestReimportAfterExportWriteBack(t *testing.T) {
 			case modeWriteBackError:
 				testReimportWithWriteBackError(t, ctx, exportedPath)
 			case modeNoWriteBack:
-				testReimportWithoutWriteBack(t, ctx, dir, exportedPath, tc.editedContent)
+				testReimportWithoutWriteBack(t, ctx, dir, exportedPath)
 			}
 		})
 	}
@@ -388,30 +314,27 @@ func testReimportWithWriteBackError(t *testing.T, ctx context.Context, exportedP
 	}
 }
 
-// testReimportWithoutWriteBack verifies that ReimportAfterExport falls back to
-// Commit (encrypt+git-stage) when WriteBack is nil. We stub out git by leaving
-// committer nil and expect the "missing committer" error, which confirms the
-// Commit path was reached (not a hook).
-func testReimportWithoutWriteBack(t *testing.T, ctx context.Context, dir, exportedPath, editedContent string) {
+// testReimportWithoutWriteBack verifies that ReimportAfterExport refuses when
+// WriteBack is nil instead of falling back to an encrypt-and-commit path (the
+// geheim writer was removed): an error is returned and no .data file appears.
+func testReimportWithoutWriteBack(t *testing.T, ctx context.Context, dir, exportedPath string) {
 	t.Helper()
 
-	c := newTestCipher(t)
 	dataPath := filepath.Join(dir, "entry.data")
-
 	d := &Data{
 		ExportedPath: exportedPath,
 		DataPath:     dataPath,
-		encryptor:    c,
-		// WriteBack intentionally left nil — must use Commit path.
-		// committer left nil so Commit returns "missing committer" error,
-		// confirming we reached Commit rather than any WriteBack hook.
+		// WriteBack intentionally left nil.
 	}
 
 	err := d.ReimportAfterExport(ctx)
 	if err == nil {
-		t.Fatal("expected missing committer error from nil-WriteBack path, got nil")
+		t.Fatal("expected an error from the nil-WriteBack path, got nil")
 	}
-	if !strings.Contains(err.Error(), "missing committer") {
-		t.Errorf("error = %q; want missing committer (confirms Commit path was taken)", err.Error())
+	if !strings.Contains(err.Error(), "cannot be edited") {
+		t.Errorf("error = %q; want a 'cannot be edited' refusal", err.Error())
+	}
+	if _, statErr := os.Stat(dataPath); !os.IsNotExist(statErr) {
+		t.Errorf("data file %q was written (stat err = %v); want none", dataPath, statErr)
 	}
 }

@@ -303,6 +303,7 @@ func TestNoOp_methods(t *testing.T) {
 		{"Commit", func() error { return g.Commit(ctx) }},
 		{"Reset", func() error { return g.Reset(ctx) }},
 		{"Sync", func() error { return g.Sync(ctx, []string{"origin"}) }},
+		{"FullCommit", func() error { return g.FullCommit(ctx, []string{"origin"}) }},
 	}
 
 	for _, tt := range table {
@@ -311,5 +312,22 @@ func TestNoOp_methods(t *testing.T) {
 				t.Errorf("NoOp.%s returned error: %v", tt.name, err)
 			}
 		})
+	}
+}
+
+// TestFullCommit verifies that FullCommit commits local changes; with no sync
+// repos configured both syncs reduce to git status.
+func TestFullCommit(t *testing.T) {
+	dir := initRepo(t)
+	writeFile(t, dir, "a.txt", "one")
+	commitAll(t, dir, "base")
+	headBefore := gitOutput(t, dir, "rev-parse", "HEAD")
+	writeFile(t, dir, "a.txt", "two")
+
+	if err := git.New(dir).FullCommit(context.Background(), nil); err != nil {
+		t.Fatalf("FullCommit: %v", err)
+	}
+	if got := gitOutput(t, dir, "rev-parse", "HEAD"); got == headBefore {
+		t.Error("FullCommit did not create a commit")
 	}
 }

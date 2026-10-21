@@ -24,9 +24,16 @@ import (
 )
 
 // cmdAdd reads data from stdin and stores a new secret under the given description.
+// The backend's CheckWritable runs before the "Data: " prompt so a read-only
+// backend (geheim) refuses before the user types a secret; Add itself enforces
+// the same refusal.
 func (c *CLI) cmdAdd(ctx context.Context, argv []string) int {
 	if len(argv) < 2 {
 		warn("add requires a description argument")
+		return 1
+	}
+	if err := c.st.CheckWritable("add"); err != nil {
+		warn(err.Error())
 		return 1
 	}
 	desc := argv[1]
@@ -108,6 +115,12 @@ func resolveImportDest(argv []string, srcFile, normSrc string) (dest string, for
 func (c *CLI) cmdAttach(ctx context.Context, argv []string) int {
 	srcPath, destPath, force, err := resolveAttachArgs(argv)
 	if err != nil {
+		warn(err.Error())
+		return 1
+	}
+	// attach is an Import underneath; CheckWritable makes a read-only backend's
+	// refusal name the command the user typed ("attach refused: ...").
+	if err := c.st.CheckWritable("attach"); err != nil {
 		warn(err.Error())
 		return 1
 	}
@@ -201,17 +214,11 @@ func (c *CLI) cmdImportR(ctx context.Context, argv []string) int {
 }
 
 // cmdFullCommit performs a sync → commit → sync sequence to ensure the local
-// store is up-to-date before committing and then pushed afterwards.
+// store is up-to-date before committing and then pushed afterwards. The
+// sequence lives in Gitter.FullCommit so the read-only geheim git client can
+// refuse it before the first sync touches the network.
 func (c *CLI) cmdFullCommit(ctx context.Context) int {
-	if err := c.g.Sync(ctx, c.cfg.SyncRepos); err != nil {
-		warn(err.Error())
-		return 1
-	}
-	if err := c.g.Commit(ctx); err != nil {
-		warn(err.Error())
-		return 1
-	}
-	if err := c.g.Sync(ctx, c.cfg.SyncRepos); err != nil {
+	if err := c.g.FullCommit(ctx, c.cfg.SyncRepos); err != nil {
 		warn(err.Error())
 		return 1
 	}
