@@ -1,6 +1,7 @@
 ---
 name: foostore-passwords
-description: Add, retrieve, or edit passwords with the foostore CLI. Use only when explicitly invoked as $foostore-passwords or requested by name.
+description: "Add, retrieve, or edit passwords with the foostore CLI. Use only when explicitly invoked as $foostore-passwords or requested by name. Triggers on: foostore, foostore password, add password to foostore, look up password in foostore."
+disable-model-invocation: true
 ---
 
 # Foostore passwords
