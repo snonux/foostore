@@ -30,7 +30,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/snonux/foostore/internal/config"
+	"git.buetow.org/foostore/internal/config"
 )
 
 // Action describes what to do with each matching secret during a Search call.

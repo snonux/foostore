@@ -13,7 +13,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/snonux/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/keepass"
 )
 
 // entryCreator creates brand-new entries (new/add) and lists groups for the

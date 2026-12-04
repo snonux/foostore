@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/git"
+	"git.buetow.org/foostore/internal/git"
 )
 
 // errTestReadOnly stands in for store.ErrReadOnly.

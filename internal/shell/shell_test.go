@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/snonux/foostore/internal/shell"
+	"git.buetow.org/foostore/internal/shell"
 )
 
 // isTTY returns true when stdin is connected to an actual terminal.

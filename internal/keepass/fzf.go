@@ -4,8 +4,8 @@ import (
 	"context"
 	"sort"
 
-	"github.com/snonux/foostore/internal/picker"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/picker"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // Fzf launches fzf and returns only the selected description.

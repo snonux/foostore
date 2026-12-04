@@ -12,9 +12,9 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/snonux/foostore/internal/cli"
-	"github.com/snonux/foostore/internal/clipboard"
-	"github.com/snonux/foostore/internal/version"
+	"git.buetow.org/foostore/internal/cli"
+	"git.buetow.org/foostore/internal/clipboard"
+	"git.buetow.org/foostore/internal/version"
 )
 
 func main() {

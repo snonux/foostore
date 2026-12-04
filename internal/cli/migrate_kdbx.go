@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/snonux/foostore/internal/migrate"
+	"git.buetow.org/foostore/internal/migrate"
 )
 
 // migrateKDBXOptions holds the parsed CLI flags for the migrate-kdbx command.

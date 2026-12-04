@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // Remove finds all indexes matching searchTerm and prompts before deleting.

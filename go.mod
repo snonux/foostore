@@ -1,4 +1,4 @@
-module github.com/snonux/foostore
+module git.buetow.org/foostore
 
 go 1.25.0
 

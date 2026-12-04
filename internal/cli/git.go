@@ -15,7 +15,7 @@ package cli
 import (
 	"context"
 
-	"github.com/snonux/foostore/internal/git"
+	"git.buetow.org/foostore/internal/git"
 )
 
 // Gitter abstracts git operations so that the CLI dispatch logic works

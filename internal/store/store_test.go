@@ -13,9 +13,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/crypto"
-	"github.com/snonux/foostore/internal/store/storetest"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/store/storetest"
 )
 
 // --- test helpers ------------------------------------------------------------

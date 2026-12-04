@@ -10,7 +10,7 @@ import (
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // unnamedAttachment gives an empty binary reference a usable identity.

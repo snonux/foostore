@@ -10,8 +10,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/keepass"
 )
 
 // passphraseFDEnv names the inherited file descriptor carrying the KeePass

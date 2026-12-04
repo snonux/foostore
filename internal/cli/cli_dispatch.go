@@ -14,9 +14,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/snonux/foostore/internal/shell"
-	"github.com/snonux/foostore/internal/store"
-	"github.com/snonux/foostore/internal/version"
+	"git.buetow.org/foostore/internal/shell"
+	"git.buetow.org/foostore/internal/store"
+	"git.buetow.org/foostore/internal/version"
 )
 
 // run dispatches a single command (when argv is non-empty and no shell flag is

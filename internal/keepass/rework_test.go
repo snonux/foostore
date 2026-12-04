@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // descriptions returns every description in b, for existence assertions.

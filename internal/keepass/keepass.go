@@ -10,9 +10,9 @@ import (
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 
-	"github.com/snonux/foostore/internal/backend"
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/backend"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // Backend implements backend.Backend for a KeePass (.kdbx) database. It is

@@ -7,8 +7,8 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/snonux/foostore/internal/keepass"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // Options holds the resolved parameters for a geheim→KeePass migration run.

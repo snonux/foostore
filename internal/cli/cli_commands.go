@@ -21,7 +21,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // cmdImport imports a single file into the store.

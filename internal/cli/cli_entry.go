@@ -9,7 +9,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // copyFieldFor maps a copy command to the field it copies by default.

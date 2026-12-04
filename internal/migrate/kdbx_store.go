@@ -9,7 +9,7 @@ import (
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 
-	"github.com/snonux/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/keepass"
 )
 
 // KDBXStore is the minimal interface needed by the migrator to write entries

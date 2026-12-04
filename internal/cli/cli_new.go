@@ -17,10 +17,10 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/snonux/foostore/internal/keepass"
-	"github.com/snonux/foostore/internal/picker"
-	"github.com/snonux/foostore/internal/pwgen"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/picker"
+	"git.buetow.org/foostore/internal/pwgen"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // newTemplateFile is the name of the temporary template inside ExportDir.

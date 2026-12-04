@@ -35,12 +35,12 @@ import (
 
 	"golang.org/x/term"
 
-	"github.com/snonux/foostore/internal/backend"
-	"github.com/snonux/foostore/internal/clipboard"
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/migrate"
-	"github.com/snonux/foostore/internal/shell"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/backend"
+	"git.buetow.org/foostore/internal/clipboard"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/migrate"
+	"git.buetow.org/foostore/internal/shell"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // CommandList is the canonical list of supported commands, ordered to match

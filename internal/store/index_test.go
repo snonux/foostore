@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/crypto"
 )
 
 // newTestIndexCipher is a local helper to avoid import cycle via store_test.go.

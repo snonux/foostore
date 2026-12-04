@@ -16,10 +16,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/clipboard"
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/keepass"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/clipboard"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // geheimFixture is a testCLI geheim store inside a git repo with one committed

@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/migrate"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/migrate"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // ---- ExtractPasswordFromContent tests ----------------------------------------

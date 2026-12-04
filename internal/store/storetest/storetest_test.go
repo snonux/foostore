@@ -6,10 +6,10 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/crypto"
-	"github.com/snonux/foostore/internal/store"
-	"github.com/snonux/foostore/internal/store/storetest"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store/storetest"
 )
 
 // TestWriteEntryReadableByStore pins the fixture writer to the store's on-disk

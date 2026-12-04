@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/snonux/foostore/internal/picker"
+	"git.buetow.org/foostore/internal/picker"
 )
 
 // PickerAction describes the action requested from the interactive fzf picker.

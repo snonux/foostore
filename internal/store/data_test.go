@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/crypto"
 )
 
 // --- helpers -----------------------------------------------------------------

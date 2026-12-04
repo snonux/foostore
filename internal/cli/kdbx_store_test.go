@@ -3,7 +3,7 @@ package cli
 import (
 	"testing"
 
-	"github.com/snonux/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/keepass"
 )
 
 func TestSplitDescriptionPath(t *testing.T) {
@@ -24,4 +24,3 @@ func TestSanitizeRelativePathRejectsTraversal(t *testing.T) {
 		t.Fatal("SanitizeRelativePath should reject traversal path")
 	}
 }
-

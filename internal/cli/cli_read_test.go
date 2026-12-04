@@ -19,7 +19,7 @@ import (
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 
-	"github.com/snonux/foostore/internal/config"
+	"git.buetow.org/foostore/internal/config"
 )
 
 // Secret material used by the fixtures. Every failing read is checked against

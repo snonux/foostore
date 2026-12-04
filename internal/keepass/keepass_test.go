@@ -9,8 +9,8 @@ import (
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // createTestDB builds a minimal in-memory KeePass database, writes it to a
@@ -705,7 +705,7 @@ func TestImportRecursive(t *testing.T) {
 		t.Fatalf("mkdir: %v", err)
 	}
 	files := map[string]string{
-		"top.txt":     "Password: toppass\n",
+		"top.txt":      "Password: toppass\n",
 		"sub/deep.txt": "Password: deeppass\n",
 	}
 	for rel, content := range files {

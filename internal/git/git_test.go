@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/snonux/foostore/internal/git"
+	"git.buetow.org/foostore/internal/git"
 )
 
 // initRepo creates a temporary git repository with a minimal config so that

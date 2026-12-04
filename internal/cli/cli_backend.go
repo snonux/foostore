@@ -12,13 +12,13 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/snonux/foostore/internal/backend"
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/crypto"
-	"github.com/snonux/foostore/internal/git"
-	"github.com/snonux/foostore/internal/keepass"
-	"github.com/snonux/foostore/internal/shell"
-	"github.com/snonux/foostore/internal/store"
+	"git.buetow.org/foostore/internal/backend"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/git"
+	"git.buetow.org/foostore/internal/keepass"
+	"git.buetow.org/foostore/internal/shell"
+	"git.buetow.org/foostore/internal/store"
 )
 
 // resolveBackend returns the effective backend name given the flag override and

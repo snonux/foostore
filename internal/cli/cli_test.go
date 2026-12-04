@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/snonux/foostore/internal/clipboard"
-	"github.com/snonux/foostore/internal/config"
-	"github.com/snonux/foostore/internal/crypto"
-	"github.com/snonux/foostore/internal/git"
-	"github.com/snonux/foostore/internal/migrate"
-	"github.com/snonux/foostore/internal/shell"
-	"github.com/snonux/foostore/internal/store"
-	"github.com/snonux/foostore/internal/store/storetest"
+	"git.buetow.org/foostore/internal/clipboard"
+	"git.buetow.org/foostore/internal/config"
+	"git.buetow.org/foostore/internal/crypto"
+	"git.buetow.org/foostore/internal/git"
+	"git.buetow.org/foostore/internal/migrate"
+	"git.buetow.org/foostore/internal/shell"
+	"git.buetow.org/foostore/internal/store"
+	"git.buetow.org/foostore/internal/store/storetest"
 )
 
 // testCLI creates a fully wired CLI over the read-only geheim backend, backed
