@@ -4,7 +4,7 @@
 
 This is an humble Go tool for text and binary document encryption. The default backend is a KeePass database (`.kdbx`, password plus optional key file).
 
-The original backend (`geheim`) stores AES-256-CBC encrypted `.index`/`.data` pairs in a Git repository, with a static initialization vector derived from a user input PIN and no authentication tag (equal plaintext prefixes give equal ciphertext, and tampering goes undetected). It is therefore **read-only and deprecated**: with `--backend geheim` (or `"backend": "geheim"` in the config) you can still read, search, export, open and migrate (`ls`, `search`, `cat`/`get`, `paste`, `export`, `pathexport`, `open`, `attachments`, `status`, `sync`, `shred`, `migrate-kdbx`), but every command that would encrypt or write geheim data (`add`, `import`, `import_r`, `attach`, `edit`, `rm`, `commit`, `reset`, `fullcommit`, and the picker's edit action) is refused with an error. Copy an existing geheim store into KeePass with `foostore --backend geheim migrate-kdbx` and use the keepass backend from then on.
+The original backend (`geheim`) stores AES-256-CBC encrypted `.index`/`.data` pairs in a Git repository, with a static initialization vector derived from a user input PIN and no authentication tag (equal plaintext prefixes give equal ciphertext, and tampering goes undetected). It is therefore **read-only and deprecated**: with `--backend geheim` (or `"backend": "geheim"` in the config) you can still read, search, export, open and migrate (`ls`, `search`, `cat`/`get`, `paste`, `export`, `pathexport`, `open`, `attachments`, `status`, `sync`, `shred`, `migrate-kdbx`), but every command that would encrypt or write geheim data (`new`/`add`, `import`, `import_r`, `attach`, `edit`, `mv`, `rm`, `commit`, `reset`, `fullcommit`, and the picker's edit and delete actions) is refused with an error. Copy an existing geheim store into KeePass with `foostore --backend geheim migrate-kdbx` and use the keepass backend from then on.
 
 This is for my own use. So the documentation here may be lacking. But feel free to try out yourself or ask!
 
@@ -16,11 +16,37 @@ This is for my own use. So the documentation here may be lacking. But feel free 
 * All file names are encrypted as well and kept in encrypted indices in the same Git repository.
 * The indices are searchable through `fzf`, the fuzzy finder.
 * The Git repository can be synchronized with N remote Git repositories (e.g. to two separate VMs for geo-redundancy).
-* Text entries are edited using Helix  (or any other `$EDITOR`)
-* Clipboard support for MacOS and GNOME (Linux).
-* Interactive `foostore` shell support.
+* Text entries are created and edited using Helix (or any other `$EDITOR`); new entries start from a template with a generated password.
+* Clipboard support for MacOS and Linux (`wl-copy`, `xclip`, `xsel` or `gpaste-client`), copying exactly one field (password, user, URL, TOTP code) and clearing it again after a delay.
+* TOTP codes from the standard KeePass `otp` attribute.
+* Interactive `foostore` shell with vi line editing, quoting and entry-name tab completion.
 * Can import and export documuments in batches.
 * Can shred exported data again.
+
+## Everyday Use
+
+```bash
+foostore                      # interactive shell; empty Enter opens the fuzzy picker
+foostore new web/github       # $EDITOR opens a template with a generated password; :wq creates it
+foostore new                  # same, but pick the group in fzf and type the title
+echo 's3cret' | foostore add web/github    # no terminal: stdin is the entry (bare line = password)
+foostore paste github         # copy the password; fzf asks if several entries match
+foostore user github          # copy the user name (url: the URL, otp: the TOTP code)
+foostore edit github          # edit Password/User/URL/OTP/Notes in $EDITOR
+foostore mv web/github dev/github
+foostore gen 32               # print a random password (-c copies it, -n without symbols)
+foostore help paste           # usage of one command
+```
+
+Search terms are regular expressions. `search`, `cat`, `export` and `pathexport` act on every match; `paste`, `user`, `url`, `otp`, `edit`, `open`, `mv` and `rm` act on exactly one entry. A term that equals an entry name selects that entry even if longer names also match; otherwise several matches open the fuzzy picker (or are an error when there is no terminal). No command treats a missing term as "all entries".
+
+`new`/`add` never overwrites an existing entry. `import` stores files that are not in the `Password:`/`User:`/`URL:`/`Notes:` text format as an attachment on a new entry, byte for byte.
+
+The KeePass file is re-read whenever it changed on disk (for example after `sync`), and a write is refused rather than overwriting a file that changed underneath. `edit` and `open` shred their plaintext export when they are done.
+
+Config additions in `~/.config/foostore.json`: `password_length` (default 20) and `clipboard_clear_seconds` (default 45, `0` disables; not available with the history manager `gpaste-client`).
+
+In the shell, **Ctrl-]** enters vi normal mode (`h j k l w b e 0 $ x r dd dw cc cw I A`, `i`/`a` to insert); a bare Esc is unreliable in terminals. Quote names with spaces (`cat "Bank/My Account"`). Ctrl-C drops the current line, Ctrl-D exits.
 
 ## Machine-Facing Read (`foostore read`)
 
@@ -32,7 +58,7 @@ foostore read Vault/Blob/blob.bin      # attachment references need no --field
 foostore --kdbx-path /srv/gonf.kdbx read --timeout 10s --field Password Vault/api-token
 ```
 
-The reference is the exact entry identity: the group names below the database's top-level group (whatever it is called), then the entry title (`Group/Title`; for foostore-written databases the same string `ls` shows). Unlike `ls` nothing is dropped or renamed — a sub-group that happens to be called `Root` stays part of the path, and entries with an empty title have no addressable identity. An attachment is selected by its reference form (`Group/Title/name`). It is compared byte for byte with no trimming or path cleaning. A relative structural respelling (`./Vault/x`, `Vault//x`) that Cleans onto a single stored identity is a usage error (exit `2`); the same Clean onto an ambiguous identity is exit `5` (`ErrAmbiguous`, same class as the canonical spelling). Absolute or still-traversing forms (`/Vault/x`, `../Vault/x`, bare `..` when absent) are also usage (exit `2`) via the absolute/traversal arm, whether or not something is stored under a cleaned spelling. An absent identity containing literal spaces or backslashes is not-found (exit `4`). Flags take non-empty values only (an empty value is usually an unset shell variable and never selects a default), and may precede the command word in any order (a flag directly followed by the word `read` is refused before the command word — an unquoted unset shell variable produces that shape — so put such flags after the command, e.g. `foostore read --field read Vault/x`). Use `--` before a reference that starts with `-` (a reference literally spelled `--help` needs `--`); sole `--help` prints usage on stdout with exit `0`; sole `-h` is a usage error (exit `2`, usage on stderr). Entry references require `--field NAME` (e.g. `--field Password`, `--field UserName`); attachment references reject `--field`. Stdout carries only the requested bytes — trailing newlines and binary content are preserved byte for byte. Ambiguous identities (duplicate titles in one group, duplicate attachment names, or an entry with two fields of the requested name) are rejected instead of guessed.
+The reference is the exact entry identity: the group names below the database's top-level group (whatever it is called), then the entry title (`Group/Title`; the same string `ls` shows). Unlike `ls` nothing is dropped or renamed — unnamed groups stay part of the path, and entries with an empty title have no addressable identity. An attachment is selected by its reference form (`Group/Title/name`). It is compared byte for byte with no trimming or path cleaning. A relative structural respelling (`./Vault/x`, `Vault//x`) that Cleans onto a single stored identity is a usage error (exit `2`); the same Clean onto an ambiguous identity is exit `5` (`ErrAmbiguous`, same class as the canonical spelling). Absolute or still-traversing forms (`/Vault/x`, `../Vault/x`, bare `..` when absent) are also usage (exit `2`) via the absolute/traversal arm, whether or not something is stored under a cleaned spelling. An absent identity containing literal spaces or backslashes is not-found (exit `4`). Flags take non-empty values only (an empty value is usually an unset shell variable and never selects a default), and may precede the command word in any order (a flag directly followed by the word `read` is refused before the command word — an unquoted unset shell variable produces that shape — so put such flags after the command, e.g. `foostore read --field read Vault/x`). Use `--` before a reference that starts with `-` (a reference literally spelled `--help` needs `--`); sole `--help` prints usage on stdout with exit `0`; sole `-h` is a usage error (exit `2`, usage on stderr). Entry references require `--field NAME` (e.g. `--field Password`, `--field UserName`); attachment references reject `--field`. Stdout carries only the requested bytes — trailing newlines and binary content are preserved byte for byte. Ambiguous identities (duplicate titles in one group, duplicate attachment names, or an entry with two fields of the requested name) are rejected instead of guessed.
 
 Exit codes: `0` ok; `1` unexpected failure, timeout or signal cancellation; `2` usage; `4` not found (the only code automation may suppress); `5` ambiguous identity; `6` locked or unusable credentials; `7` corrupt store; `8` store I/O error (including an unreadable or malformed `~/.config/foostore.json` — a machine read never falls back to default settings). `--timeout` (default `30s`) bounds the whole read — waiting for the credential source, the KDF and the final stdout write (a consumer that stops reading can leave a prefix of the bytes behind, which the non-zero exit code marks as not the requested value); SIGINT/SIGTERM cancel at any of those points; diagnostics never contain secret bytes.
 
@@ -89,7 +115,7 @@ ge cat mypassword
 ge import file.txt backup/
 ```
 
-Entry-name completion is gated on the `PIN` environment variable to avoid interactive PIN prompts during tab completion:
+In the fish shell (outside the `foostore` shell, where it always works), entry-name completion is gated on the `PIN` environment variable to avoid interactive PIN prompts during tab completion:
 
 ```fish
 set -x PIN yourpin   # enable entry completion for this session
@@ -102,13 +128,17 @@ set -e PIN           # clear when done
 In interactive shell mode (`foostore` with no arguments), pressing `Enter` on an empty line opens an enhanced fuzzy picker.
 
 - `Enter`: select entry (updates `last`)
-- `Ctrl-T`: `cat` selected entry
-- `Ctrl-Y`: `paste` selected entry
-- `Ctrl-O`: `open` selected entry
-- `Ctrl-E`: `edit` selected entry (refused on the read-only geheim backend)
+- `Alt-T` / `Ctrl-T`: `cat` selected entry
+- `Alt-Y` / `Ctrl-Y`: copy the password
+- `Alt-U`: copy the user name
+- `Alt-L`: copy the URL
+- `Alt-O` / `Ctrl-O`: `open` selected entry
+- `Alt-E` / `Ctrl-E`: `edit` selected entry (refused on the read-only geheim backend)
+- `Alt-N`: create a new entry
+- `Alt-D`: delete the selected entry (asks for confirmation)
 - `Esc`: cancel picker
 
-The preview is metadata-only (description/type/hash suffix). Decrypted secret content is not shown in the picker preview.
+The list and preview show the entry name, its type and, for KeePass entries, user name and URL, which are also searchable. Secret content is never shown in the picker.
 
 Optional picker customization:
 

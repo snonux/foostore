@@ -8,7 +8,13 @@
 //   - cli_flags.go    — argv flag parsing (parseBackendFlag, parseKDBXPathFlag, parseFlagValue)
 //   - cli_backend.go  — backend factory (buildBackend, buildGeheimBackend, buildKeepassBackend, ...)
 //   - cli_dispatch.go — shell loop (shellLoop) and command dispatcher (dispatch, dispatchSimple, dispatchSearch)
-//   - cli_commands.go — concrete command handlers (cmdAdd, cmdImport, …) and action-function factories
+//   - cli_commands.go — file command handlers (cmdImport, cmdAttach, …) and action-function factories
+//   - cli_new.go      — new/add (editor template, stdin) and gen (password generator)
+//   - cli_entry.go    — single-entry commands: paste/user/url, otp, mv, edit/open, rm
+//   - cli_select.go   — resolveOne: search term → exactly one entry (fzf when ambiguous)
+//   - cli_args.go     — quote-aware tokenizer for shell lines
+//   - cli_caps.go     — optional backend capabilities (create, fields, rename, otp, reload)
+//   - cli_help.go     — help text and per-command usage
 //   - cli_fish.go     — fish subcommand: generates fish shell integration script (completions + ge wrapper)
 //   - cli_paths.go    — shared path utilities (readPasswordFile, resolveHomeDir, expandHome)
 //   - cli_read.go     — machine-facing `read` command orchestration and exit-code mapping
@@ -27,6 +33,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/term"
+
 	"github.com/snonux/foostore/internal/backend"
 	"github.com/snonux/foostore/internal/clipboard"
 	"github.com/snonux/foostore/internal/config"
@@ -40,10 +48,18 @@ import (
 // "read" is the machine-facing exception: it was added for exact raw
 // non-interactive consumption and has no Ruby counterpart.
 var CommandList = []string{
-	"ls", "search", "cat", "paste", "get", "add", "export", "pathexport",
-	"open", "edit", "import", "import_r", "attach", "attachments", "rm", "sync", "status", "commit",
+	"ls", "search", "cat", "paste", "user", "url", "otp", "get", "new", "add", "gen", "export", "pathexport",
+	"open", "edit", "mv", "import", "import_r", "attach", "attachments", "rm", "sync", "status", "commit",
 	"reset", "fullcommit", "shred", "migrate-kdbx", "fish", "version", "commands", "help", "shell",
 	"exit", "last", "read",
+}
+
+// entryCommands are the commands whose argument is an entry, used to decide
+// when tab completion offers entry names.
+var entryCommands = map[string]bool{
+	"search": true, "cat": true, "get": true, "paste": true, "user": true, "url": true,
+	"otp": true, "export": true, "pathexport": true, "open": true, "edit": true,
+	"mv": true, "rm": true, "attachments": true, "new": true, "add": true,
 }
 
 // SearchActions maps command names to store.Action values for commands that
@@ -90,6 +106,30 @@ type CLI struct {
 	now              func() time.Time
 	lastResult       string // most recent search result description
 	effectiveBackend string // resolved backend: --backend flag > cfg.Backend > "keepass"
+
+	// isTTY overrides terminal detection (tests); nil means "ask the OS about
+	// stdin". Interactive-only behaviour (fzf disambiguation, the editor
+	// template of `new`) is switched off without a terminal.
+	isTTY func() bool
+	// openGrace is how long `open` keeps an export on disk when there is no
+	// terminal to wait for Enter on.
+	openGrace time.Duration
+}
+
+// interactive reports whether the user can be asked something.
+func (c *CLI) interactive() bool {
+	if c.isTTY != nil {
+		return c.isTTY()
+	}
+	return term.IsTerminal(int(os.Stdin.Fd()))
+}
+
+// timeNow returns the injectable clock, defaulting to time.Now.
+func (c *CLI) timeNow() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
 }
 
 // New initialises all runtime dependencies (config, PIN, cipher, store, git,
@@ -140,6 +180,7 @@ func newCLI(ctx context.Context, backendName, kdbxPath string) (*CLI, error) {
 	}
 
 	clip := clipboard.New(cfg.GnomeClipboardCmd, cfg.MacOSClipboardCmd)
+	clip.ClearAfter = time.Duration(cfg.ClipboardClearSeconds) * time.Second
 
 	c := &CLI{
 		cfg:              &cfg,
@@ -149,6 +190,7 @@ func newCLI(ctx context.Context, backendName, kdbxPath string) (*CLI, error) {
 		openKDBX:         migrate.OpenKDBXStore,
 		now:              time.Now,
 		effectiveBackend: effectiveBackend,
+		openGrace:        5 * time.Second,
 	}
 
 	// Create the shell with a completion function that references the CLI.
@@ -163,36 +205,46 @@ func newCLI(ctx context.Context, backendName, kdbxPath string) (*CLI, error) {
 	return c, nil
 }
 
-// completionFn returns all CommandList entries that start with prefix.
-// When $PIN is set, it also includes index descriptions from the store,
-// matching the Ruby setup_readline completion_proc behaviour.
-func (c *CLI) completionFn(prefix string) []string {
-	var results []string
-
-	for _, cmd := range CommandList {
-		if strings.HasPrefix(cmd, prefix) {
-			results = append(results, cmd)
-		}
-	}
-
-	// Include secret descriptions only when $PIN is set in the environment,
-	// matching the Ruby completion_proc guard (`if ENV['PIN']`).  Note: users
-	// who entered their PIN interactively (not via $PIN) will not get
-	// description completion — this mirrors Ruby behaviour but means description
-	// completion is only available when $PIN is used (which trades security for
-	// convenience).
-	if os.Getenv("PIN") != "" {
-		ctx := context.Background()
-		_ = c.st.WalkIndexes(ctx, "", func(idx *store.Index) error {
-			desc := strings.SplitN(idx.Description, ";", 2)[0]
-			desc = strings.TrimSpace(desc)
-			if strings.HasPrefix(desc, prefix) {
-				results = append(results, desc)
+// completionFn is the shell's tab completion. before is the line up to the
+// word being completed, prefix that word.
+//
+//   - first word: commands, plus entry names (a bare word is a search)
+//   - argument of an entry command: entry names
+//   - anything else (file arguments, flags): nothing
+//
+// Entry names are always offered: the store is already unlocked in this
+// process, so there is nothing to protect by hiding them. (The Ruby original
+// only completed them when $PIN was set.)
+func (c *CLI) completionFn(before, prefix string) []string {
+	words := strings.Fields(before)
+	if len(words) == 0 {
+		var results []string
+		for _, cmd := range CommandList {
+			if strings.HasPrefix(cmd, prefix) {
+				results = append(results, cmd)
 			}
-			return nil
-		})
+		}
+		return append(results, c.completeEntries(prefix)...)
 	}
+	if entryCommands[words[0]] {
+		return c.completeEntries(prefix)
+	}
+	return nil
+}
 
+// completeEntries returns the entry descriptions starting with prefix,
+// escaped so the shell tokenizer reads each back as one argument.
+func (c *CLI) completeEntries(prefix string) []string {
+	if c.st == nil {
+		return nil
+	}
+	var results []string
+	_ = c.st.WalkIndexes(context.Background(), "", func(idx *store.Index) error {
+		if desc := escapeArg(idx.Description); strings.HasPrefix(desc, prefix) {
+			results = append(results, desc)
+		}
+		return nil
+	})
 	return results
 }
 
@@ -205,37 +257,3 @@ func logMsg(msg string) { fmt.Printf("> %s\n", msg) }
 // warn prints a "WARN " prefixed message to stderr.
 // Placed above printHelp for readability; Go resolves package-level names across the whole file.
 func warn(msg string) { fmt.Fprintf(os.Stderr, "WARN %s\n", msg) }
-
-// printHelp prints a brief usage summary, mirroring the Ruby CLI#help output.
-func printHelp() {
-	logMsg(`Global flags (must appear before the command):
-  --backend keepass|geheim   select backend (overrides config; default keepass)
-  --kdbx-path PATH           path to .kdbx file (overrides config, keepass only)
-
-The legacy geheim backend (AES-256-CBC, static IV, no MAC) is read-only:
-add, import, import_r, attach, edit, rm, commit, reset and fullcommit are
-refused. Copy it into KeePass with migrate-kdbx and use the keepass backend.
-
-Commands:
-ls
-SEARCHTERM
-search SEARCHTERM
-cat SEARCHTERM
-get SEARCHTERM
-add DESCRIPTION
-export|pathexport|open|edit FILE
-import FILE [DEST_DIRECTORY] [force]
-import_r DIRECTORY [DEST_DIRECTORY]
-attach FILE PARENT [NAME] [force]
-attachments ENTRY
-rm SEARCHTERM
-read [--field NAME] [--exact] [--raw] [--non-interactive] [--timeout DURATION] REFERENCE
-sync|status|commit|reset|fullcommit
-shred
-migrate-kdbx [--db PATH] [--pass-file PATH] [--binary-out PATH] [--dry-run]
-fish
-version
-commands
-help
-shell`)
-}

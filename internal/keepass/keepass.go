@@ -2,9 +2,11 @@ package keepass
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
+	"time"
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
 
@@ -13,17 +15,40 @@ import (
 	"github.com/snonux/foostore/internal/store"
 )
 
-// Backend implements backend.Backend for a KeePass (.kdbx) database.
-// It is intentionally read-oriented; write methods (Add, Import, etc.) are
-// currently stubs that return "not supported" errors — they will be wired in a
-// later task once the read path is validated. The database is loaded once at
-// construction time and held in memory.
+// Backend implements backend.Backend for a KeePass (.kdbx) database. It is
+// the default, fully writable backend. The database is decrypted into memory
+// at construction time; every write re-encodes and atomically replaces the
+// file (see save).
 type Backend struct {
 	cfg        *config.Config
 	db         *gokeepasslib.Database
 	dbPath     string
 	regexCache map[string]*regexp.Regexp
+	// loaded is the on-disk identity (mtime+size) of the file the in-memory
+	// database corresponds to. save refuses to write when the file no longer
+	// matches it, so a `sync` or another client cannot be silently clobbered.
+	loaded fileStamp
 }
+
+// fileStamp identifies one on-disk version of the database file.
+type fileStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+// stampOf reads the current stamp of path.
+func stampOf(path string) (fileStamp, error) {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fileStamp{}, err
+	}
+	return fileStamp{modTime: fi.ModTime(), size: fi.Size()}, nil
+}
+
+// ErrChangedOnDisk is returned by a write when the database file was replaced
+// since it was loaded (for example by `sync`). Nothing is written; Reload
+// picks up the new file.
+var ErrChangedOnDisk = errors.New("keepass: database file changed on disk since it was loaded; nothing was saved (reload and retry)")
 
 // Compile-time assertion: *Backend must satisfy backend.Backend.
 var _ backend.Backend = (*Backend)(nil)
@@ -62,12 +87,50 @@ func New(cfg *config.Config, password string, keyFileData []byte) (b *Backend, e
 		return nil, classifyOpenError(err)
 	}
 
+	// The stamp is taken after decoding; a file swapped in between is caught
+	// conservatively by the next ChangedOnDisk check only if it differs again,
+	// which is the best a stat-based check can do.
+	stamp, err := stampOf(cfg.KDBXPath)
+	if err != nil {
+		return nil, classifyOpenError(fmt.Errorf("opening kdbx %q: %w", cfg.KDBXPath, err))
+	}
 	return &Backend{
 		cfg:        cfg,
 		db:         db,
 		dbPath:     cfg.KDBXPath,
 		regexCache: make(map[string]*regexp.Regexp),
+		loaded:     stamp,
 	}, nil
+}
+
+// ChangedOnDisk reports whether the database file differs from the version
+// held in memory. A file that cannot be stat'ed counts as changed.
+func (b *Backend) ChangedOnDisk() bool {
+	now, err := stampOf(b.dbPath)
+	return err != nil || !now.modTime.Equal(b.loaded.modTime) || now.size != b.loaded.size
+}
+
+// Reload replaces the in-memory database with the file's current content,
+// reusing the credentials of the open database. The CLI calls it after git
+// operations that may have rewritten the file and whenever ChangedOnDisk
+// reports a change. On failure the previous in-memory state is kept.
+func (b *Backend) Reload() (err error) {
+	// Same decoder-panic guard as New.
+	defer func() {
+		if r := recover(); r != nil {
+			err = classifyOpenError(fmt.Errorf("decoding kdbx %q: decoder panic: %v", b.dbPath, r))
+		}
+	}()
+	db, err := openDatabase(b.dbPath, b.db.Credentials)
+	if err != nil {
+		return classifyOpenError(err)
+	}
+	stamp, err := stampOf(b.dbPath)
+	if err != nil {
+		return fmt.Errorf("keepass reload: %w", err)
+	}
+	b.db, b.loaded = db, stamp
+	return nil
 }
 
 // buildCredentials returns the appropriate gokeepasslib credentials pointer.
@@ -181,13 +244,7 @@ func (b *Backend) virtualEntryToData(ctx context.Context, ve *virtualEntry) (*st
 
 // textData builds a *store.Data for a text (non-attachment) virtual entry.
 func (b *Backend) textData(ve *virtualEntry) (*store.Data, error) {
-	password := getEntryField(ve.entry, "Password")
-	user := getEntryField(ve.entry, "UserName")
-	url := getEntryField(ve.entry, "URL")
-	notes := getEntryField(ve.entry, "Notes")
-	content := formatContent(password, user, url, notes)
-
-	d := &store.Data{Content: content}
+	d := &store.Data{Content: FormatFields(entryFields(ve.entry), false)}
 	d.WriteBack = b.makeWriteBack(ve.description)
 	return d, nil
 }
@@ -213,31 +270,23 @@ func (b *Backend) binaryData(ve *virtualEntry) (*store.Data, error) {
 	return nil, fmt.Errorf("keepass: attachment %q not found on entry %q", ve.attachmentName, ve.description)
 }
 
-// makeWriteBack returns a WriteBack function that parses updated text content
-// back into KeePass fields and saves the database. The d *store.Data parameter
-// is intentionally absent — the closure only needs the description and db ref.
+// makeWriteBack returns a WriteBack function that parses edited text back
+// into KeePass fields and saves the database. It goes through addTextEntry so
+// an edit and an Add write entries identically.
 func (b *Backend) makeWriteBack(description string) func([]byte) error {
 	return func(newContent []byte) error {
-		// Convert []byte to string once here; parseContent accepts string to
-		// avoid a double conversion at its internal strings.Split call (mistake #40).
-		password, user, url, notes := parseContent(string(newContent))
-		groupPath, title, err := SplitDescriptionPath(description)
-		if err != nil {
-			return fmt.Errorf("keepass writeback: %w", err)
-		}
-		g := EnsureGroup(b.root(), groupPath)
-		entry, _ := UpsertEntryByTitle(g, title)
-		SetEntryField(entry, "Title", title)
-		SetEntryField(entry, "Password", password)
-		SetEntryField(entry, "UserName", user)
-		SetEntryField(entry, "URL", url)
-		SetEntryField(entry, "Notes", notes)
-		return b.save()
+		return b.addTextEntry(description, ParseFields(string(newContent)))
 	}
 }
 
 // save locks protected entries and atomically replaces the database file.
+// It refuses with ErrChangedOnDisk when the file is no longer the version that
+// was loaded: the in-memory change is then NOT persisted, and the caller must
+// Reload (dropping it) and redo the operation.
 func (b *Backend) save() error {
+	if b.ChangedOnDisk() {
+		return ErrChangedOnDisk
+	}
 	if err := b.db.LockProtectedEntries(); err != nil {
 		return fmt.Errorf("keepass: locking entries: %w", err)
 	}
@@ -245,11 +294,20 @@ func (b *Backend) save() error {
 		// Re-unlock so in-memory state stays usable after a save.
 		_ = b.db.UnlockProtectedEntries()
 	}()
-	return AtomicSave(b.db, b.dbPath)
+	if err := AtomicSave(b.db, b.dbPath); err != nil {
+		return err
+	}
+	stamp, err := stampOf(b.dbPath)
+	if err != nil {
+		return fmt.Errorf("keepass: stat after save: %w", err)
+	}
+	b.loaded = stamp
+	return nil
 }
 
 // AtomicSave encodes db to a temporary file then renames it over dbPath,
-// ensuring the database file is never left in a partial state.
+// ensuring the database file is never left in a partial state. The data is
+// fsynced before the rename so a crash cannot leave a renamed-but-empty file.
 // The file is closed exactly once via the explicit close below; no defer is
 // used to avoid double-close on the already-closed file handle.
 // Exported so that cli.kdbxStore.Save() can reuse the same pattern without
@@ -264,6 +322,10 @@ func AtomicSave(db *gokeepasslib.Database, dbPath string) error {
 	if err := gokeepasslib.NewEncoder(out).Encode(db); err != nil {
 		_ = out.Close()
 		return fmt.Errorf("keepass: encoding to %q: %w", tmpPath, err)
+	}
+	if err := out.Sync(); err != nil {
+		_ = out.Close()
+		return fmt.Errorf("keepass: syncing tmp file %q: %w", tmpPath, err)
 	}
 	if err := out.Close(); err != nil {
 		return fmt.Errorf("keepass: closing tmp file %q: %w", tmpPath, err)

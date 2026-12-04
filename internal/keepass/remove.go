@@ -26,6 +26,12 @@ func (b *Backend) Remove(ctx context.Context, searchTerm string, input io.Reader
 
 	scanner := bufio.NewScanner(input)
 	for _, idx := range indexes {
+		// The list was collected up front: an attachment row disappears with
+		// its parent entry, so rows that no longer exist are skipped instead
+		// of failing the rest of the loop.
+		if !b.entryExists(idx.Description) {
+			continue
+		}
 		if err := b.confirmAndRemove(idx, scanner); err != nil {
 			return err
 		}
@@ -68,18 +74,19 @@ func (b *Backend) removeEntry(description string) error {
 
 // removeTextEntry deletes a regular (non-attachment) entry from its group.
 func (b *Backend) removeTextEntry(description string) error {
-	groupPath, title, err := SplitDescriptionPath(description)
-	if err != nil {
-		return fmt.Errorf("keepass remove: %w", err)
+	// findEntry never creates groups, so a stale or mistyped description
+	// cannot leave an empty group behind.
+	g, entry, ok := findEntry(b.root(), description)
+	if !ok {
+		return fmt.Errorf("keepass remove: entry %q not found", description)
 	}
-	g := EnsureGroup(b.root(), groupPath)
-	for i, e := range g.Entries {
-		if e.GetTitle() == title {
+	for i := range g.Entries {
+		if &g.Entries[i] == entry {
 			g.Entries = append(g.Entries[:i], g.Entries[i+1:]...)
-			return b.save()
+			break
 		}
 	}
-	return fmt.Errorf("keepass remove: entry %q not found", description)
+	return b.save()
 }
 
 // ShredAllExported securely deletes every regular file in cfg.ExportDir.

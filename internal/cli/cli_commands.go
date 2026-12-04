@@ -1,7 +1,7 @@
 // Package cli — command handler implementations.
 //
-// This file contains the concrete handler functions for each CLI command
-// (add, import, import_r, fullcommit) and the action-function factory
+// This file contains the handlers for the file-based commands (import,
+// import_r, attach, attachments) and the action-function factory
 // (makeActionFn) used by dispatchSearch for commands that invoke external
 // tools (paste, open, edit).  Helper utilities for opening and editing
 // exported files live here as well.
@@ -19,40 +19,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/snonux/foostore/internal/store"
 )
-
-// cmdAdd reads data from stdin and stores a new secret under the given description.
-// The backend's CheckWritable runs before the "Data: " prompt so a read-only
-// backend (geheim) refuses before the user types a secret; Add itself enforces
-// the same refusal.
-func (c *CLI) cmdAdd(ctx context.Context, argv []string) int {
-	if len(argv) < 2 {
-		warn("add requires a description argument")
-		return 1
-	}
-	if err := c.st.CheckWritable("add"); err != nil {
-		warn(err.Error())
-		return 1
-	}
-	desc := argv[1]
-	// Ruby uses log 'Data: ' which emits "> Data: \n" before reading stdin.
-	logMsg("Data: ")
-
-	scanner := bufio.NewScanner(os.Stdin)
-	if !scanner.Scan() {
-		warn("no data provided")
-		return 1
-	}
-	data := scanner.Text()
-
-	if err := c.st.Add(ctx, desc, data); err != nil {
-		warn(err.Error())
-		return 1
-	}
-	return 0
-}
 
 // cmdImport imports a single file into the store.
 // argv: import FILE [DEST] [force]
@@ -213,18 +183,6 @@ func (c *CLI) cmdImportR(ctx context.Context, argv []string) int {
 	return 0
 }
 
-// cmdFullCommit performs a sync → commit → sync sequence to ensure the local
-// store is up-to-date before committing and then pushed afterwards. The
-// sequence lives in Gitter.FullCommit so the read-only geheim git client can
-// refuse it before the first sync touches the network.
-func (c *CLI) cmdFullCommit(ctx context.Context) int {
-	if err := c.g.FullCommit(ctx, c.cfg.SyncRepos); err != nil {
-		warn(err.Error())
-		return 1
-	}
-	return 0
-}
-
 // makeActionFn returns the appropriate callback function for actions that
 // require external tools (paste, open, edit).  For actions handled internally
 // by the store (cat, export, pathexport), nil is returned.
@@ -242,8 +200,10 @@ func (c *CLI) makeActionFn(ctx context.Context, action store.Action) func(contex
 	}
 }
 
-// makePasteActionFn returns an action callback that pastes the decrypted
-// content to the OS clipboard, skipping binary entries.
+// makePasteActionFn returns the legacy paste callback used on backends
+// without fields (geheim): it scans the decrypted content for
+// "user:password" and copies the password, skipping binary entries. The
+// KeePass backend copies the Password field directly (cmdCopyField).
 func (c *CLI) makePasteActionFn() func(context.Context, *store.Index, *store.Data) error {
 	return func(ctx context.Context, idx *store.Index, d *store.Data) error {
 		if idx.IsBinary() {
@@ -255,35 +215,57 @@ func (c *CLI) makePasteActionFn() func(context.Context, *store.Index, *store.Dat
 }
 
 // makeOpenActionFn returns an action callback that exports the entry to a
-// temporary file, opens it with the OS-appropriate viewer, and then shreds the
-// export immediately after the viewer exits.  The outer _ parameter is unused
-// because the cfg reference is captured via the receiver.
+// temporary file, opens it with the OS viewer and shreds the export again.
+//
+// The export is shredded on every path (also when the viewer cannot be
+// started). Openers such as xdg-open, open and termux-open return as soon as
+// they have handed the file over, so shredding right away would delete it
+// before the viewer reads it: waitForViewer holds the file until the user is
+// done. The outer _ parameter is unused because cfg is captured via the
+// receiver.
 func (c *CLI) makeOpenActionFn(_ context.Context) func(context.Context, *store.Index, *store.Data) error {
 	return func(ctx context.Context, idx *store.Index, d *store.Data) error {
 		exportName := filepath.Base(idx.Description)
 		if err := d.Export(ctx, c.cfg.ExportDir, exportName); err != nil {
 			return err
 		}
-		path, err := openExported(ctx, c.cfg.ExportDir, exportName)
-		if err != nil {
+		defer shredQuietly(ctx, d.ExportedPath)
+		if _, err := openExported(ctx, c.cfg.ExportDir, exportName); err != nil {
 			return err
 		}
-		// Shred the exported file immediately after opening — mirrors Ruby's
-		// `shred_file(file: open_exported(...), delay: 0)` call.
-		return store.ShredFile(ctx, path)
+		c.waitForViewer(ctx)
+		return nil
+	}
+}
+
+// waitForViewer keeps an opened export on disk until the viewer has had time
+// to read it: on a terminal until the user presses Enter, otherwise for
+// openGrace (0 in tests).
+func (c *CLI) waitForViewer(ctx context.Context) {
+	if c.interactive() {
+		fmt.Print("> Press Enter when done viewing to shred the exported file: ")
+		_, _ = bufio.NewReader(os.Stdin).ReadString('\n')
+		return
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(c.openGrace):
 	}
 }
 
 // makeEditActionFn returns an action callback that exports the entry, opens it
 // in the configured editor, and reimports the (possibly modified) file when the
-// editor exits.  The outer _ parameter is unused because cfg is captured via
-// the receiver.
+// editor exits. The plaintext export is shredded on every path — success,
+// editor failure or save failure — so an edit never leaves a secret behind in
+// ExportDir. The outer _ parameter is unused because cfg is captured via the
+// receiver.
 func (c *CLI) makeEditActionFn(_ context.Context) func(context.Context, *store.Index, *store.Data) error {
 	return func(ctx context.Context, idx *store.Index, d *store.Data) error {
 		exportName := filepath.Base(idx.Description)
 		if err := d.Export(ctx, c.cfg.ExportDir, exportName); err != nil {
 			return err
 		}
+		defer shredQuietly(ctx, d.ExportedPath)
 		if err := externalEdit(ctx, c.cfg.ExportDir, c.cfg.EditCmd, exportName); err != nil {
 			return err
 		}
@@ -329,10 +311,16 @@ func resolveOpenCmd() string {
 }
 
 // externalEdit launches cfg.EditCmd on the exported file and waits for it to
-// exit, then the caller can reimport the (possibly modified) file.
+// exit, then the caller can reimport the (possibly modified) file. The
+// command may carry arguments ($EDITOR="nvim -u NONE"); it is split on
+// whitespace, not passed to a shell.
 func externalEdit(ctx context.Context, exportDir, editCmd, file string) error {
 	fullPath := filepath.Join(exportDir, file)
-	cmd := exec.CommandContext(ctx, editCmd, fullPath)
+	editor := strings.Fields(editCmd)
+	if len(editor) == 0 {
+		return fmt.Errorf("no editor configured (set $EDITOR or edit_cmd)")
+	}
+	cmd := exec.CommandContext(ctx, editor[0], append(editor[1:], fullPath)...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

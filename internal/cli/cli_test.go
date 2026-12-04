@@ -60,7 +60,7 @@ func testCLI(t *testing.T) (*CLI, *config.Config) {
 	}
 
 	// No-op completion function; no readline instance needed for dispatch tests.
-	sh, err := shell.New(func(string) []string { return nil })
+	sh, err := shell.New(func(string, string) []string { return nil })
 	if err != nil {
 		t.Logf("shell.New: %v (non-TTY, skipping test)", err)
 		t.Skip("shell.New requires a TTY")
@@ -250,13 +250,13 @@ func TestDispatch_commands_output(t *testing.T) {
 // ---- cmd* error paths -------------------------------------------------------
 // The error paths for missing arguments do not access any struct fields.
 
-// TestCmdAdd_missingArgs verifies cmdAdd returns exit code 1 when no
-// description argument is supplied.
-func TestCmdAdd_missingArgs(t *testing.T) {
-	c := &CLI{}
-	ec := c.cmdAdd(context.Background(), []string{"add"})
+// TestCmdNew_missingArgs verifies new/add return exit code 1 when no path is
+// supplied and there is no terminal to ask for one on.
+func TestCmdNew_missingArgs(t *testing.T) {
+	c := &CLI{isTTY: func() bool { return false }}
+	ec, _ := c.cmdNew(context.Background(), []string{"add"})
 	if ec != 1 {
-		t.Errorf("cmdAdd with no args = %d; want 1", ec)
+		t.Errorf("cmdNew with no args = %d; want 1", ec)
 	}
 }
 
@@ -532,18 +532,17 @@ func TestReadPIN_envVar(t *testing.T) {
 
 // ---- completionFn -----------------------------------------------------------
 
-// TestCompletionFn_commandsOnly verifies that completionFn (with $PIN unset)
+// TestCompletionFn_commandsOnly verifies that completionFn (on an empty store)
 // returns matching command names and nothing else.
 func TestCompletionFn_commandsOnly(t *testing.T) {
-	t.Setenv("PIN", "") // ensure no store walk
 	c, _ := testCLI(t)
 
-	results := c.completionFn("sy")
+	results := c.completionFn("", "sy")
 	if len(results) != 1 || results[0] != "sync" {
 		t.Errorf("completionFn(sy) = %v; want [sync]", results)
 	}
 
-	results = c.completionFn("")
+	results = c.completionFn("", "")
 	if len(results) != len(CommandList) {
 		t.Errorf("completionFn('') returned %d results; want %d", len(results), len(CommandList))
 	}
@@ -571,6 +570,7 @@ func TestMakeActionFn_nil(t *testing.T) {
 // CLI argv commands used by interactive empty-line fzf selection.
 func TestPickerActionArgv(t *testing.T) {
 	desc := "docs/secret.txt"
+	exact := `^docs/secret\.txt$`
 
 	cases := []struct {
 		name   string
@@ -578,10 +578,15 @@ func TestPickerActionArgv(t *testing.T) {
 		want   []string
 	}{
 		{name: "select", action: store.PickerSelect, want: nil},
-		{name: "cat", action: store.PickerCat, want: []string{"cat", desc}},
-		{name: "paste", action: store.PickerPaste, want: []string{"paste", desc}},
-		{name: "open", action: store.PickerOpen, want: []string{"open", desc}},
-		{name: "edit", action: store.PickerEdit, want: []string{"edit", desc}},
+		// The picked description is passed anchored and quoted (exactTerm).
+		{name: "cat", action: store.PickerCat, want: []string{"cat", exact}},
+		{name: "paste", action: store.PickerPaste, want: []string{"paste", exact}},
+		{name: "open", action: store.PickerOpen, want: []string{"open", exact}},
+		{name: "edit", action: store.PickerEdit, want: []string{"edit", exact}},
+		{name: "user", action: store.PickerUser, want: []string{"user", exact}},
+		{name: "url", action: store.PickerURL, want: []string{"url", exact}},
+		{name: "rm", action: store.PickerRemove, want: []string{"rm", exact}},
+		{name: "new", action: store.PickerNew, want: []string{"new"}},
 		{name: "unknown", action: store.PickerAction("weird"), want: nil},
 	}
 
@@ -602,20 +607,21 @@ func TestPickerActionArgv(t *testing.T) {
 
 // ---- remaining dispatchSearch branches --------------------------------------
 
-// TestDispatch_searchActions exercises all SearchActions entries on an empty
-// store, confirming each returns exit code 0 without panicking.
+// TestDispatch_searchActions exercises the search-type commands on an empty
+// store, confirming the exit code of each without panicking.
 func TestDispatch_searchActions(t *testing.T) {
 	c, _ := testCLI(t)
 	ctx := context.Background()
 
-	// These commands go through dispatchSearch/cmdSearchAction.
-	// With an empty store they find no matching entries and return 0.
-	// edit is refused on geheim even for no matches (TestGeheimWriteCommandsRefused).
-	for _, cmd := range []string{"paste", "export", "pathexport", "open", "get"} {
+	// Listing commands act on every match, so no match is an empty success.
+	// Single-entry commands (paste, open) must name an entry: no match is an
+	// error. edit is refused on geheim even for no matches
+	// (TestGeheimWriteCommandsRefused).
+	for cmd, want := range map[string]int{"export": 0, "pathexport": 0, "get": 0, "paste": 1, "open": 1} {
 		t.Run(cmd, func(t *testing.T) {
 			ec := c.dispatch(ctx, []string{cmd, "nonexistent"})
-			if ec != 0 {
-				t.Errorf("dispatch(%q, nonexistent) = %d; want 0", cmd, ec)
+			if ec != want {
+				t.Errorf("dispatch(%q, nonexistent) = %d; want %d", cmd, ec, want)
 			}
 		})
 	}

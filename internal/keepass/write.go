@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 )
 
 // CheckWritable reports nil: the KeePass backend accepts writes (unlike the
@@ -19,34 +20,36 @@ func (b *Backend) CheckWritable(_ string) error {
 //
 // Attachment detection: if the last path component does not match any existing
 // standalone entry but its parent does, the call is routed to addAttachment so
-// that "Group/Title/file.bin" attaches raw bytes to "Group/Title". The parent
-// entry must already exist; return an error if it does not.
-// Otherwise, the description is treated as a normal text entry and its fields
-// are parsed from data via parseContent.
+// that "Group/Title/file.bin" attaches raw bytes to "Group/Title".
+// Otherwise the description is a text entry and data is mapped onto its fields
+// by FieldsFromText, which never drops input: text without any "Password:"
+// style header becomes the password (one line) or the notes (several lines).
 func (b *Backend) Add(ctx context.Context, description, data string) error {
 	if parentDesc, attachName, ok := b.isAttachmentPath(description); ok {
 		return b.addAttachment(parentDesc, attachName, []byte(data))
 	}
-	return b.addTextEntry(description, data)
+	return b.addTextEntry(description, FieldsFromText(data))
 }
 
-// addTextEntry creates or updates the KeePass entry at description using the
-// fields parsed from data. This is the normal (non-attachment) Add path.
-func (b *Backend) addTextEntry(description, data string) error {
+// Create adds a brand-new text entry and refuses to touch an existing one, so
+// the new-entry flow can never overwrite a secret by accident.
+func (b *Backend) Create(_ context.Context, description string, f Fields) error {
+	if b.entryExists(description) {
+		return fmt.Errorf("keepass create: entry %q already exists (use edit)", description)
+	}
+	return b.addTextEntry(description, f)
+}
+
+// addTextEntry creates or updates the KeePass entry at description with the
+// given fields and saves. This is the normal (non-attachment) write path.
+func (b *Backend) addTextEntry(description string, f Fields) error {
 	groupPath, title, err := SplitDescriptionPath(description)
 	if err != nil {
 		return fmt.Errorf("keepass add: %w", err)
 	}
-	// data is already a string; pass directly to avoid a redundant []byte
-	// allocation that parseContent would immediately convert back (mistake #40).
-	password, user, url, notes := parseContent(data)
 	g := EnsureGroup(b.root(), groupPath)
 	entry, _ := UpsertEntryByTitle(g, title)
-	SetEntryField(entry, "Title", title)
-	SetEntryField(entry, "Password", password)
-	SetEntryField(entry, "UserName", user)
-	SetEntryField(entry, "URL", url)
-	SetEntryField(entry, "Notes", notes)
+	applyFields(entry, title, f)
 	return b.save()
 }
 
@@ -71,20 +74,41 @@ func (b *Backend) Import(ctx context.Context, srcPath, destPath string, force bo
 	return b.importBytes(destPath, content)
 }
 
-// importBytes stores raw file bytes under destPath. It routes to either
-// addAttachment (for virtual attachment paths) or addTextEntry, preserving
-// the []byte so that attachment data never undergoes a redundant conversion.
+// importBytes stores raw file bytes under destPath, never dropping content:
 //
-// ctx is intentionally not threaded through to addAttachment or addTextEntry:
-// both are synchronous, purely in-memory operations (no I/O, no goroutines)
-// that complete without any blocking calls that could respect cancellation.
+//   - destPath below an existing entry → attachment on that entry;
+//   - a file in the Password/User/URL/Notes text format → text entry;
+//   - any other file (binary, or text without those headers) → a new entry at
+//     destPath carrying the file as an attachment named after the last path
+//     component, the same shape migrate-kdbx gives legacy binary entries.
+//
+// The bytes stay []byte on the attachment paths so binary data never passes
+// through a string conversion.
 func (b *Backend) importBytes(destPath string, content []byte) error {
 	if parentDesc, attachName, ok := b.isAttachmentPath(destPath); ok {
 		return b.addAttachment(parentDesc, attachName, content)
 	}
-	// Text entries parse the content as a string; a single conversion here
-	// is unavoidable because parseContent operates on strings for efficiency.
-	return b.addTextEntry(destPath, string(content))
+	if utf8.Valid(content) && LooksLikeFields(string(content)) {
+		return b.addTextEntry(destPath, ParseFields(string(content)))
+	}
+	return b.addFileEntry(destPath, content)
+}
+
+// addFileEntry creates (or reuses) the entry at destPath and attaches content
+// to it under the entry's own title, so "docs/scan.pdf" exports as scan.pdf.
+func (b *Backend) addFileEntry(destPath string, content []byte) error {
+	groupPath, title, err := SplitDescriptionPath(destPath)
+	if err != nil {
+		return fmt.Errorf("keepass import: %w", err)
+	}
+	g := EnsureGroup(b.root(), groupPath)
+	entry, existed := UpsertEntryByTitle(g, title)
+	if !existed {
+		applyFields(entry, title, Fields{Notes: "Imported file: " + title})
+	}
+	upsertAttachment(b.db, entry, title, content)
+	touchEntry(entry)
+	return b.save()
 }
 
 // entryExists reports whether an entry with the given description already

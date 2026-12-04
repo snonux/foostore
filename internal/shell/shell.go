@@ -7,6 +7,7 @@ package shell
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -16,9 +17,16 @@ import (
 	"golang.org/x/term"
 )
 
+// ErrInterrupt is returned by ReadLine and Prompt when the user pressed
+// Ctrl+C: the current line is abandoned, the shell keeps running.
+var ErrInterrupt = errors.New("interrupted")
+
 // Shell manages an interactive readline loop with vi mode and tab completion.
 type Shell struct {
 	rl *readline.Instance
+	// lastSaved is the most recent history entry, kept to drop immediate
+	// duplicates (readline's own history is not inspectable).
+	lastSaved string
 }
 
 func shellPrompt() string {
@@ -29,77 +37,44 @@ func shellPrompt() string {
 	return "\x1b[1;96m%\x1b[0m "
 }
 
-// viInputFilter provides a small vi-style modal key layer for readline.
-// It is used as a reliability fallback because VimMode handling can vary
-// by terminal; this keeps navigation deterministic.
-type viInputFilter struct {
-	normalMode bool
-}
+// ctrlRightBracket is Ctrl-], the reliable "leave insert mode" key.
+const ctrlRightBracket = 29
+
+// viInputFilter adapts the keyboard to readline's built-in vi mode.
+//
+// The editing itself (h j k l w b e 0 ^ $ x r dd dw cc cw s S i I a A p f t)
+// is readline's VimMode. The one thing it cannot do reliably is see a bare
+// Esc: the terminal layer treats Esc as the start of an escape sequence and
+// swallows the next key (Esc then "h" arrives as Alt-h). Ctrl-] has no such
+// ambiguity, so it is translated to Esc here and documented as the key to use.
+type viInputFilter struct{}
 
 func newVIInputFilter() *viInputFilter {
-	// Start in insert mode to keep command entry ergonomic.
-	return &viInputFilter{normalMode: false}
+	return &viInputFilter{}
 }
 
-// filter maps typed runes into readline control runes.
+// filter maps typed runes into readline runes.
 // Returns (mappedRune, true) to pass into readline, or (_, false) to swallow.
 func (v *viInputFilter) filter(r rune) (rune, bool) {
-	switch r {
-	case readline.CharEnter, readline.CharCtrlJ:
-		// Enter submits the line and returns to insert mode for next prompt.
-		v.normalMode = false
-		return r, true
-	case readline.CharEsc, 29: // Esc or Ctrl-]
-		v.normalMode = true
-		return 0, false
+	if r == ctrlRightBracket {
+		return readline.CharEsc, true
 	}
-
-	if !v.normalMode {
-		return r, true
-	}
-
-	switch r {
-	case 'i':
-		v.normalMode = false
-		return 0, false
-	case 'a':
-		v.normalMode = false
-		return readline.CharForward, true
-	case 'h':
-		return readline.CharBackward, true
-	case 'j':
-		return readline.CharNext, true
-	case 'k':
-		return readline.CharPrev, true
-	case 'l':
-		return readline.CharForward, true
-	case 'w', 'W':
-		return readline.MetaForward, true
-	case 'b', 'B':
-		return readline.MetaBackward, true
-	case '0', '^':
-		return readline.CharLineStart, true
-	case '$':
-		return readline.CharLineEnd, true
-	case 'x':
-		return readline.MetaDeleteKey, true
-	default:
-		// In normal mode, unknown keys should not insert text.
-		return readline.CharBell, true
-	}
+	return r, true
 }
 
 // prefixCompleter implements readline.AutoCompleter by delegating to a
 // caller-supplied function that returns completions for a given prefix.
 // This mirrors the Ruby implementation's Readline.completion_proc.
 type prefixCompleter struct {
-	fn func(prefix string) []string
+	fn func(before, prefix string) []string
 }
 
 // Do satisfies the readline.AutoCompleter interface.
 // It extracts the current word (characters after the last space) from the
-// line buffer up to the cursor, calls the completion function, and returns
-// the suffix portions that readline should append.
+// line buffer up to the cursor, calls the completion function with the text
+// before that word (so it can tell a command position from an argument
+// position) and the word itself, and returns the suffix portions that
+// readline should append.
 func (p *prefixCompleter) Do(line []rune, pos int) (newLine [][]rune, length int) {
 	// Work only with the portion of the line up to the cursor.
 	lineStr := string(line[:pos])
@@ -109,7 +84,7 @@ func (p *prefixCompleter) Do(line []rune, pos int) (newLine [][]rune, length int
 	prefix := lineStr[wordStart:]
 
 	// Ask the caller for all candidates matching the prefix.
-	candidates := p.fn(prefix)
+	candidates := p.fn(lineStr[:wordStart], prefix)
 
 	// Return the suffix of each candidate (the part still to be typed),
 	// plus a trailing space so readline inserts a space after completion.
@@ -127,15 +102,15 @@ func (p *prefixCompleter) Do(line []rune, pos int) (newLine [][]rune, length int
 
 // New creates a readline instance configured with:
 //   - "% " prompt (matching the Ruby shell_loop prompt)
-//   - vi mode (matching Readline.vi_editing_mode in the Ruby setup)
+//   - vi mode (readline's VimMode plus the Ctrl-] filter, see viInputFilter)
 //   - 500-entry in-memory history limit
-//   - tab completion via completionFn
+//   - tab completion via completionFn(textBeforeWord, word)
 //   - manual history saving so we can deduplicate entries ourselves
-func New(completionFn func(prefix string) []string) (*Shell, error) {
+func New(completionFn func(before, prefix string) []string) (*Shell, error) {
 	viFilter := newVIInputFilter()
 	cfg := &readline.Config{
 		Prompt:       shellPrompt(),
-		VimMode:      false,
+		VimMode:      true,
 		HistoryLimit: 500,
 		AutoComplete: &prefixCompleter{fn: completionFn},
 		FuncFilterInputRune: func(r rune) (rune, bool) {
@@ -161,41 +136,52 @@ func New(completionFn func(prefix string) []string) (*Shell, error) {
 //
 // Behaviour:
 //   - Ctrl+D (EOF)       → returns ("", io.EOF) — caller should exit
-//   - Ctrl+C (interrupt) → returns ("", io.EOF) — caller should exit (same as Ruby's SIGINT)
-//   - non-empty line     → saved to history only if it differs from the
-//     previous entry, then returned to the caller
+//   - Ctrl+C (interrupt) → returns ("", ErrInterrupt) — the line is dropped,
+//     the caller should prompt again (Ctrl+D is the way out)
+//   - non-empty line     → saved to history unless it repeats the previous
+//     entry, then returned to the caller
 //
 // The ctx parameter is reserved for future cancellation support; the
 // underlying readline call is blocking and does not yet respect context.
 func (s *Shell) ReadLine(ctx context.Context) (string, error) {
 	line, err := s.rl.Readline()
 	if err != nil {
-		if err == io.EOF {
-			// Ctrl+D — signal a clean exit to the caller.
-			return "", io.EOF
-		}
 		if err == readline.ErrInterrupt {
-			// Ctrl+C — exit the shell, mirroring the Ruby behaviour where
-			// SIGINT terminates the process.
-			return "", io.EOF
+			return "", ErrInterrupt
 		}
-		return "", err
+		return "", err // io.EOF (Ctrl+D) included
 	}
 
 	line = strings.TrimSpace(line)
-
-	// Deduplicate history: save the line only when it is non-empty and
-	// differs from the most recent history entry.  This matches:
-	//   Readline::HISTORY.pop if argv.empty? ||
-	//     (Readline::HISTORY.length > 1 && HISTORY[-1] == HISTORY[-2])
-	if line != "" {
-		if err := s.rl.SaveToHistory(line); err != nil {
-			// History save failure is non-fatal; log-worthy but ignorable.
-			_ = err
+	if shouldSaveHistory(line, s.lastSaved) {
+		// A history save failure is non-fatal: the command still runs.
+		if err := s.rl.SaveToHistory(line); err == nil {
+			s.lastSaved = line
 		}
 	}
-
 	return line, nil
+}
+
+// shouldSaveHistory implements the history rule: empty lines and immediate
+// repeats of the previous entry are not recorded.
+func shouldSaveHistory(line, last string) bool {
+	return line != "" && line != last
+}
+
+// Prompt asks a one-off question on the shell's terminal (label as prompt,
+// def pre-filled and editable) and returns the trimmed answer. The answer is
+// not added to the command history. Ctrl+C returns ErrInterrupt.
+func (s *Shell) Prompt(label, def string) (string, error) {
+	s.rl.SetPrompt(label)
+	defer s.rl.SetPrompt(shellPrompt())
+	line, err := s.rl.ReadLineWithDefault(def)
+	if err != nil {
+		if err == readline.ErrInterrupt {
+			return "", ErrInterrupt
+		}
+		return "", err
+	}
+	return strings.TrimSpace(line), nil
 }
 
 // Close releases the underlying readline instance and restores terminal state.
@@ -215,7 +201,7 @@ func (s *Shell) ReadPassword(prompt string) (string, error) {
 }
 
 // ReadPassword prints prompt then reads a password from the terminal using
-// readline in Vim mode with masked visual feedback ("*").
+// readline in vi mode (same keys as the shell) with masked feedback ("*").
 //
 // For non-interactive input (stdin is not a terminal), it falls back to
 // reading a single line from stdin.
@@ -239,7 +225,7 @@ func ReadPassword(prompt string) (string, error) {
 			return viFilter.filter(r)
 		},
 		Prompt:                 prompt,
-		VimMode:                false,
+		VimMode:                true,
 		EnableMask:             true,
 		MaskRune:               '*',
 		HistoryFile:            "",

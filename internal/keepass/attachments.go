@@ -59,18 +59,13 @@ func (b *Backend) isTextEntry(description string) bool {
 // entry identified by parentDesc. The parent entry must already exist; use
 // Add for the parent before adding an attachment to it.
 func (b *Backend) addAttachment(parentDesc, attachName string, content []byte) error {
-	groupPath, title, err := SplitDescriptionPath(parentDesc)
-	if err != nil {
-		return fmt.Errorf("keepass add attachment: %w", err)
-	}
-
-	g := EnsureGroup(b.root(), groupPath)
-	entry, found := findEntryByTitle(g, title)
+	_, entry, found := findEntry(b.root(), parentDesc)
 	if !found {
 		return fmt.Errorf("keepass add attachment: parent entry %q not found", parentDesc)
 	}
 
 	upsertAttachment(b.db, entry, attachName, content)
+	touchEntry(entry)
 	return b.save()
 }
 
@@ -91,9 +86,11 @@ func upsertAttachment(db *gokeepasslib.Database, entry *gokeepasslib.Entry, name
 	// Remove the existing attachment reference for this name, if any.
 	// The old binary in the db-level pool is orphaned (gokeepasslib handles
 	// pool cleanup on encode), so we only need to remove the reference.
+	// Names are compared through attachmentDisplayName so the unnamed
+	// attachment ("attachment") can be replaced like any other.
 	newRefs := entry.Binaries[:0]
 	for _, ref := range entry.Binaries {
-		if ref.Name != name {
+		if attachmentDisplayName(ref.Name) != name {
 			newRefs = append(newRefs, ref)
 		}
 	}
@@ -108,13 +105,7 @@ func upsertAttachment(db *gokeepasslib.Database, entry *gokeepasslib.Entry, name
 // identified by parentDesc. Returns an error if the parent entry or attachment
 // is not found.
 func (b *Backend) removeAttachment(parentDesc, attachName string) error {
-	groupPath, title, err := SplitDescriptionPath(parentDesc)
-	if err != nil {
-		return fmt.Errorf("keepass remove attachment: %w", err)
-	}
-
-	g := EnsureGroup(b.root(), groupPath)
-	entry, found := findEntryByTitle(g, title)
+	_, entry, found := findEntry(b.root(), parentDesc)
 	if !found {
 		return fmt.Errorf("keepass remove attachment: parent entry %q not found", parentDesc)
 	}
@@ -122,7 +113,7 @@ func (b *Backend) removeAttachment(parentDesc, attachName string) error {
 	before := len(entry.Binaries)
 	newRefs := entry.Binaries[:0]
 	for _, ref := range entry.Binaries {
-		if ref.Name != attachName {
+		if attachmentDisplayName(ref.Name) != attachName {
 			newRefs = append(newRefs, ref)
 		}
 	}
@@ -132,6 +123,7 @@ func (b *Backend) removeAttachment(parentDesc, attachName string) error {
 		return fmt.Errorf("keepass remove attachment: attachment %q not found on %q", attachName, parentDesc)
 	}
 
+	touchEntry(entry)
 	return b.save()
 }
 
@@ -143,24 +135,18 @@ func (b *Backend) ListAttachments(ctx context.Context, parentDesc string) ([]str
 		return nil, fmt.Errorf("keepass list attachments: empty parent entry")
 	}
 
-	groupPath, title, err := SplitDescriptionPath(parentDesc)
-	if err != nil {
+	if _, err := SanitizeRelativePath(parentDesc); err != nil {
 		return nil, fmt.Errorf("keepass list attachments: %w", err)
 	}
 
-	g := EnsureGroup(b.root(), groupPath)
-	entry, found := findEntryByTitle(g, title)
+	_, entry, found := findEntry(b.root(), parentDesc)
 	if !found {
 		return nil, fmt.Errorf("keepass list attachments: entry %q not found", parentDesc)
 	}
 
 	names := make([]string, 0, len(entry.Binaries))
 	for _, ref := range entry.Binaries {
-		name := ref.Name
-		if name == "" {
-			name = "attachment"
-		}
-		names = append(names, name)
+		names = append(names, attachmentDisplayName(ref.Name))
 	}
 	sort.Strings(names)
 	return names, nil

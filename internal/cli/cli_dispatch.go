@@ -8,11 +8,13 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
+	"github.com/snonux/foostore/internal/shell"
 	"github.com/snonux/foostore/internal/store"
 	"github.com/snonux/foostore/internal/version"
 )
@@ -38,19 +40,27 @@ func (c *CLI) run(ctx context.Context, argv []string) int {
 // c.lastResult is updated by dispatch and accessible between iterations.
 func (c *CLI) shellLoop(ctx context.Context) int {
 	ec := 0
-	logMsg("Interactive mode (vi keys): Ctrl-] for normal mode, i for insert | Enter fuzzy picker | ctrl-t/y/o/e (or alt-t/y/o/e) in picker")
+	logMsg("Interactive mode (vi keys): Ctrl-] for normal mode, i for insert | empty Enter: fuzzy picker | new: create entry | help")
 
 	for {
 		line, err := c.sh.ReadLine(ctx)
 		if err == io.EOF {
 			break // Ctrl+D — clean exit.
 		}
+		if errors.Is(err, shell.ErrInterrupt) {
+			continue // Ctrl+C drops the line; Ctrl+D or "exit" leaves.
+		}
 		if err != nil {
 			warn(fmt.Sprintf("readline error: %v", err))
 			continue
 		}
 
-		argv := strings.Fields(line)
+		// Quote-aware split so entry names with spaces can be typed.
+		argv, err := splitArgs(line)
+		if err != nil {
+			warn(err.Error())
+			continue
+		}
 		if len(argv) == 0 {
 			ec = c.handleEmptyInput(ctx)
 			continue
@@ -76,34 +86,47 @@ func (c *CLI) shellLoop(ctx context.Context) int {
 // the fzf picker.  Updates c.lastResult when a selection is made and
 // dispatches the chosen picker action.  Returns an exit code.
 func (c *CLI) handleEmptyInput(ctx context.Context) int {
+	c.reloadIfChanged()
 	result, fzfErr := c.st.FzfInteractive(ctx)
 	if fzfErr != nil {
 		warn(fzfErr.Error())
 		return 1
 	}
-	if result.Description != "" {
+	if result.Description == "" {
+		return 0
+	}
+	// "new" ignores the highlighted row, so it must not become lastResult.
+	if result.Action != store.PickerNew {
 		c.lastResult = result.Description
 		logMsg(fmt.Sprintf("Picked: %s", result.Description))
-		return c.dispatchPickerAction(ctx, result)
 	}
-	return 0
+	return c.dispatchPickerAction(ctx, result)
+}
+
+// pickerCommands maps picker actions to the command they run on the picked
+// entry.
+var pickerCommands = map[store.PickerAction]string{
+	store.PickerCat:    "cat",
+	store.PickerPaste:  "paste",
+	store.PickerOpen:   "open",
+	store.PickerEdit:   "edit",
+	store.PickerUser:   "user",
+	store.PickerURL:    "url",
+	store.PickerRemove: "rm",
 }
 
 // pickerActionArgv maps a picker action to the argv slice for dispatch.
-// Returns nil for actions that do not map to a CLI command (e.g. PickerSelect).
+// The description is passed as an anchored, quoted pattern (exactTerm): the
+// user picked ONE row, so the command must not also hit entries whose names
+// merely contain it. Returns nil for actions without a command (PickerSelect).
 func pickerActionArgv(action store.PickerAction, description string) []string {
-	switch action {
-	case store.PickerCat:
-		return []string{"cat", description}
-	case store.PickerPaste:
-		return []string{"paste", description}
-	case store.PickerOpen:
-		return []string{"open", description}
-	case store.PickerEdit:
-		return []string{"edit", description}
-	default:
-		return nil
+	if action == store.PickerNew {
+		return []string{"new"}
 	}
+	if cmd, ok := pickerCommands[action]; ok {
+		return []string{cmd, exactTerm(description)}
+	}
+	return nil
 }
 
 // dispatchPickerAction converts a PickerResult into an argv and dispatches it.
@@ -133,6 +156,8 @@ func (c *CLI) dispatch(ctx context.Context, argv []string) int {
 	}
 
 	cmd := argv[0]
+	// Never act on a database that was replaced on disk meanwhile.
+	c.reloadIfChanged()
 
 	// Commands handled by dispatchSimple (no search term needed).
 	if ec, result, handled := c.dispatchSimple(ctx, argv, cmd); handled {
@@ -150,128 +175,215 @@ func (c *CLI) dispatch(ctx context.Context, argv []string) int {
 	return ec
 }
 
-// dispatchSimple handles commands that don't require a search term.
+// dispatchSimple handles commands that don't take a search term.
 // Returns (exitCode, lastResult, handled).  handled=false means the command
-// is not in this set and should fall through to dispatchSearch.
+// is not in this set and should fall through to dispatchSearch. The commands
+// are grouped by kind so each switch stays readable: entries and files here,
+// git/housekeeping in dispatchRepo, informational ones in dispatchInfo.
 func (c *CLI) dispatchSimple(ctx context.Context, argv []string, cmd string) (int, string, bool) {
 	switch cmd {
 	case "ls":
-		indexes, err := c.st.Search(ctx, ".", store.ActionNone, nil, printIndex)
-		if err != nil {
-			warn(err.Error())
-			return 1, "", true
-		}
-		logMsg(fmt.Sprintf("%d entries", len(indexes)))
-		return 0, "", true
-	case "add":
-		return c.cmdAdd(ctx, argv), "", true
+		return c.cmdLs(ctx), "", true
+	case "new", "add":
+		ec, created := c.cmdNew(ctx, argv)
+		return ec, created, true
+	case "gen":
+		return c.cmdGen(ctx, argv), "", true
+	case "mv":
+		ec, moved := c.cmdMv(ctx, argv)
+		return ec, moved, true
 	case "import":
 		return c.cmdImport(ctx, argv), "", true
 	case "import_r":
 		return c.cmdImportR(ctx, argv), "", true
 	case "attach":
 		return c.cmdAttach(ctx, argv), "", true
-	case "sync":
-		return c.dispatchGitOp(func() error { return c.g.Sync(ctx, c.cfg.SyncRepos) })
-	case "status":
-		return c.dispatchGitOp(func() error { return c.g.Status(ctx) })
-	case "commit":
-		return c.dispatchGitOp(func() error { return c.g.Commit(ctx) })
-	case "reset":
-		return c.dispatchGitOp(func() error { return c.g.Reset(ctx) })
-	case "fullcommit":
-		return c.cmdFullCommit(ctx), "", true
-	case "shred":
-		return c.dispatchGitOp(func() error { return c.st.ShredAllExported(ctx) })
 	case "migrate-kdbx":
 		return c.cmdMigrateKDBX(ctx, argv), "", true
+	}
+	if ec, handled := c.dispatchRepo(ctx, cmd); handled {
+		return ec, "", true
+	}
+	if ec, handled := c.dispatchInfo(argv, cmd); handled {
+		return ec, "", true
+	}
+	// Not a simple command — let dispatchSearch handle it.
+	return 0, "", false
+}
+
+// cmdLs lists every entry.
+func (c *CLI) cmdLs(ctx context.Context) int {
+	indexes, err := c.st.Search(ctx, ".", store.ActionNone, nil, printIndex)
+	if err != nil {
+		warn(err.Error())
+		return 1
+	}
+	logMsg(fmt.Sprintf("%d entries", len(indexes)))
+	return 0
+}
+
+// dispatchRepo handles the git and housekeeping commands. sync, reset and
+// fullcommit can rewrite the database file, so they go through runRepoOp,
+// which reloads the in-memory copy afterwards.
+func (c *CLI) dispatchRepo(ctx context.Context, cmd string) (int, bool) {
+	switch cmd {
+	case "sync":
+		return c.runRepoOp(func() error { return c.g.Sync(ctx, c.cfg.SyncRepos) }), true
+	case "status":
+		return runOp(func() error { return c.g.Status(ctx) }), true
+	case "commit":
+		return runOp(func() error { return c.g.Commit(ctx) }), true
+	case "reset":
+		return c.runRepoOp(func() error { return c.g.Reset(ctx) }), true
+	case "fullcommit":
+		// sync → commit → sync lives in Gitter.FullCommit so the read-only
+		// geheim git client can refuse before the first sync.
+		return c.runRepoOp(func() error { return c.g.FullCommit(ctx, c.cfg.SyncRepos) }), true
+	case "shred":
+		return runOp(func() error { return c.st.ShredAllExported(ctx) }), true
+	}
+	return 0, false
+}
+
+// dispatchInfo handles commands that only print something.
+func (c *CLI) dispatchInfo(argv []string, cmd string) (int, bool) {
+	switch cmd {
 	case "version":
 		logMsg(fmt.Sprintf("foostore %s", version.Version))
-		return 0, "", true
 	case "commands":
 		for _, name := range CommandList {
 			fmt.Println(name)
 		}
-		return 0, "", true
 	case "fish":
 		// Print the fish shell integration script to stdout so users can source it:
 		//   foostore fish | source
-		return c.cmdFish(os.Stdout), "", true
+		return c.cmdFish(os.Stdout), true
 	case "read":
 		// "read" is the machine-facing command and is normally handled before
 		// the interactive CLI exists (see MachineReadArgs). Reaching it here
 		// means the interactive shell or an unexpected argv shape; it must
 		// never look like a successful read with empty output.
 		logMsg("read is the machine-facing command; run it directly: foostore read --help")
-		return readExitUsage, "", true
+		return readExitUsage, true
 	case "help":
-		printHelp()
-		return 0, "", true
+		return printHelpFor(argv[1:]), true
 	case "shell":
 		// When typed in the shell loop, "shell" is intercepted by run() before
 		// dispatch is called, so this branch only fires in one-shot mode where
 		// switching to interactive mode is not meaningful.
 		logMsg("Use foostore without arguments to enter interactive mode")
-		return 0, "", true
 	case "exit":
 		logMsg("Good bye")
-		return 0, "", true
 	case "last":
 		// In shell mode "last" is intercepted by shellLoop; in one-shot mode
 		// there is no persistent lastResult, so we print the zero value.
 		fmt.Println(c.lastResult)
-		return 0, "", true
+	default:
+		return 0, false
 	}
-
-	// Not a simple command — let dispatchSearch handle it.
-	return 0, "", false
+	return 0, true
 }
 
-// dispatchGitOp is a small adapter that wraps a no-argument git (or store)
-// operation into the (exitCode, lastResult, handled) triple expected by
-// dispatchSimple.  Prints a warning and returns exit code 1 on error.
-// The context.Context parameter is omitted entirely: each op closure already
-// captures ctx from its call site in dispatchSimple, so no forwarding is needed.
-func (c *CLI) dispatchGitOp(op func() error) (int, string, bool) {
+// runOp runs a no-argument git (or store) operation and maps its error to an
+// exit code, printing a warning on failure. Each op closure captures ctx from
+// its call site, so none is passed here.
+func runOp(op func() error) int {
 	if err := op(); err != nil {
 		warn(err.Error())
-		return 1, "", true
+		return 1
 	}
-	return 0, "", true
+	return 0
 }
 
-// dispatchSearch handles commands that accept a search term: search, cat,
-// paste, get, export, pathexport, open, edit, rm, and the catch-all.
-// When no explicit term is supplied, c.lastResult is used as the fallback,
-// mirroring Ruby's `search_term = argv.length < 2 ? last_result : argv[1]`.
-func (c *CLI) dispatchSearch(ctx context.Context, argv []string, cmd string) (int, string) {
-	term := c.lastResult // fallback to last search result when no term given
+// runRepoOp is runOp for git operations that can rewrite the database file
+// (sync pulls, reset, fullcommit): the in-memory copy is reloaded afterwards,
+// even when the operation failed half-way, so the next command neither shows
+// stale entries nor overwrites what was pulled.
+func (c *CLI) runRepoOp(op func() error) int {
+	defer c.reloadIfChanged()
+	return runOp(op)
+}
+
+// searchTerm returns the term for a search-type command: the explicit
+// argument, else the last result addressed exactly (it names one entry, so it
+// must not be re-read as a regex), else "" (callers then open the picker).
+func (c *CLI) searchTerm(argv []string) string {
 	if len(argv) > 1 {
-		term = argv[1]
+		return argv[1]
 	}
+	if c.lastResult != "" {
+		return exactTerm(c.lastResult)
+	}
+	return ""
+}
+
+// dispatchSearch handles commands that take a search term.
+//
+// Listing commands (search, and cat/get/export/pathexport with a term) act on
+// every regex match. Everything else acts on exactly one entry, resolved via
+// resolveOne (fzf when the term is missing or ambiguous). No command treats a
+// missing term as "all entries" except the harmless listing in search.
+func (c *CLI) dispatchSearch(ctx context.Context, argv []string, cmd string) (int, string) {
+	term := c.searchTerm(argv)
 
 	switch cmd {
 	case "search":
 		return c.cmdSearchOnly(ctx, term)
-	case "get":
-		// "get" is an alias for "cat".
-		return c.cmdSearchAction(ctx, term, store.ActionCat, nil)
+	case "get", "cat", "export", "pathexport":
+		return c.cmdMulti(ctx, cmd, term)
+	case "paste", "user", "url":
+		return c.cmdCopyField(ctx, cmd, term, argv)
+	case "otp":
+		return c.cmdOTP(ctx, term, argv)
+	case "open", "edit":
+		return c.cmdOne(ctx, cmd, term)
 	case "rm":
-		if err := c.st.Remove(ctx, term, os.Stdin); err != nil {
-			warn(err.Error())
-			return 1, ""
-		}
-		return 0, ""
+		return c.cmdRm(ctx, term)
 	case "attachments":
-		return c.cmdAttachments(ctx, term)
-	case "cat", "paste", "export", "pathexport", "open", "edit":
-		action := SearchActions[cmd]
-		return c.cmdSearchAction(ctx, term, action, c.makeActionFn(ctx, action))
+		return c.cmdAttachmentsOf(ctx, term)
 	default:
 		// Unknown command: treat as a search term, mirroring Ruby's else branch.
 		// This allows bare search terms to be typed without prefixing "search".
 		return c.cmdSearchFallback(ctx, cmd)
 	}
+}
+
+// cmdMulti runs cat/get/export/pathexport over every match of term. Without
+// a term it asks for one entry in the picker instead of dumping the whole
+// store to the terminal or the export directory.
+func (c *CLI) cmdMulti(ctx context.Context, cmd, term string) (int, string) {
+	if term == "" {
+		desc, ok, err := c.resolveOne(ctx, "", false)
+		if err != nil {
+			warn(err.Error())
+			return 1, ""
+		}
+		if !ok {
+			return 0, ""
+		}
+		term = exactTerm(desc)
+	}
+	action := store.ActionCat // "get" is an alias for "cat"
+	if a, ok := SearchActions[cmd]; ok {
+		action = a
+	}
+	return c.cmdSearchAction(ctx, term, action, nil)
+}
+
+// cmdAttachmentsOf resolves term to one text entry and lists its attachments.
+func (c *CLI) cmdAttachmentsOf(ctx context.Context, term string) (int, string) {
+	if strings.TrimRight(term, "/") == "" && term != "" {
+		return c.cmdAttachments(ctx, term)
+	}
+	desc, ok, err := c.resolveOne(ctx, strings.TrimRight(term, "/"), true)
+	if err != nil {
+		warn(err.Error())
+		return 1, ""
+	}
+	if !ok {
+		return 0, ""
+	}
+	return c.cmdAttachments(ctx, desc)
 }
 
 // cmdSearchFallback treats an unrecognised command as a search term.  This

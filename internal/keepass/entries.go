@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	gokeepasslib "github.com/tobischo/gokeepasslib/v3"
+	w "github.com/tobischo/gokeepasslib/v3/wrappers"
 
 	"github.com/snonux/foostore/internal/store"
 )
@@ -49,30 +50,36 @@ func (v *virtualEntry) toIndex() *store.Index {
 // a slice of virtualEntry rows. Groups are traversed depth-first; within each
 // group, entries come before sub-groups. Binary attachments surface as extra
 // virtual entries "Group/Title/filename" after their parent text entry.
+//
+// root is the database's single top-level group and never part of a
+// description, whatever it is called ("Root" in files written by foostore,
+// "Passwords" from keepassxc-cli, the database name in KeePass 2). This must
+// match the write side, which resolves descriptions relative to root
+// (EnsureGroup/findGroup): otherwise an entry is listed under a path it
+// cannot be read, edited or moved by.
 func walkEntries(root *gokeepasslib.Group) []virtualEntry {
 	var rows []virtualEntry
-	collectGroup(&rows, root, nil)
+	collectGroup(&rows, root, nil, true)
 	return rows
 }
 
 // collectGroup recursively collects entries from g and its sub-groups.
-// groupPath holds the ancestor group names (not including g itself).
-func collectGroup(rows *[]virtualEntry, g *gokeepasslib.Group, groupPath []string) {
-	// Include the current group's name in the path passed to children,
-	// but skip the synthetic "Root" group at the top level so descriptions
-	// don't start with "Root/".
-	var myPath []string
-	if g.Name != "" && g.Name != "Root" {
-		myPath = append(groupPath, g.Name)
-	} else {
-		myPath = groupPath
+// groupPath holds the ancestor group names (not including g itself). The
+// top-level group contributes no path segment (see walkEntries); a nested
+// group always does, even one named "Root". Groups with an empty name are
+// transparent because an empty path segment cannot be addressed.
+func collectGroup(rows *[]virtualEntry, g *gokeepasslib.Group, groupPath []string, top bool) {
+	myPath := groupPath
+	if !top && g.Name != "" {
+		// Copy before appending: sibling groups share groupPath's backing array.
+		myPath = append(append([]string(nil), groupPath...), g.Name)
 	}
 
 	for i := range g.Entries {
 		collectEntry(rows, &g.Entries[i], myPath)
 	}
 	for i := range g.Groups {
-		collectGroup(rows, &g.Groups[i], myPath)
+		collectGroup(rows, &g.Groups[i], myPath, false)
 	}
 }
 
@@ -136,10 +143,20 @@ func getEntryField(e *gokeepasslib.Entry, key string) string {
 	return ""
 }
 
+// protectedFields are the entry keys whose values are flagged Protected, so
+// they are covered by the KDBX inner stream cipher and treated as secrets by
+// other KeePass clients (masked display, in-memory protection).
+var protectedFields = map[string]bool{"Password": true, otpField: true}
+
+// otpField is the attribute KeePassXC and friends use for the TOTP
+// configuration (an otpauth:// URI).
+const otpField = "otp"
+
 // SetEntryField sets key=value on entry, updating in place if the key already
-// exists or appending a new ValueData otherwise. Protected fields use the plain
-// V struct; callers that need protection must set Value.Protected separately.
-// Exported so that internal/cli/kdbx_store.go can reuse it without duplication.
+// exists or appending a new ValueData otherwise. It never changes protection
+// flags: callers that save through LockProtectedEntries follow up with
+// ProtectSecrets (a protected value encoded without locking is garbage).
+// Exported so that internal/migrate/kdbx_store.go can reuse it without duplication.
 func SetEntryField(entry *gokeepasslib.Entry, key, value string) {
 	for i := range entry.Values {
 		if entry.Values[i].Key == key {
@@ -151,6 +168,104 @@ func SetEntryField(entry *gokeepasslib.Entry, key, value string) {
 		Key:   key,
 		Value: gokeepasslib.V{Content: value},
 	})
+}
+
+// ProtectSecrets flags the secret values of entry (protectedFields) as
+// Protected. Only call it on a database that is saved via
+// LockProtectedEntries, as Backend.save and the migrator's Save do.
+func ProtectSecrets(entry *gokeepasslib.Entry) {
+	for i := range entry.Values {
+		if protectedFields[entry.Values[i].Key] {
+			entry.Values[i].Value.Protected = w.NewBoolWrapper(true)
+		}
+	}
+}
+
+// removeEntryField deletes every value named key from entry.
+func removeEntryField(entry *gokeepasslib.Entry, key string) {
+	kept := entry.Values[:0]
+	for _, v := range entry.Values {
+		if v.Key != key {
+			kept = append(kept, v)
+		}
+	}
+	entry.Values = kept
+}
+
+// entryFields reads the editable text view of an entry.
+func entryFields(e *gokeepasslib.Entry) Fields {
+	return Fields{
+		Password: getEntryField(e, "Password"),
+		User:     getEntryField(e, "UserName"),
+		URL:      getEntryField(e, "URL"),
+		OTP:      getEntryField(e, otpField),
+		Notes:    getEntryField(e, "Notes"),
+	}
+}
+
+// applyFields writes title and f onto entry and stamps the modification time.
+// It is the single place text entries are written, so Add, edit write-back and
+// the new-entry flow cannot drift apart. An empty OTP removes the attribute
+// instead of leaving an empty one behind; custom attributes are untouched.
+func applyFields(entry *gokeepasslib.Entry, title string, f Fields) {
+	SetEntryField(entry, "Title", title)
+	SetEntryField(entry, "Password", f.Password)
+	SetEntryField(entry, "UserName", f.User)
+	SetEntryField(entry, "URL", f.URL)
+	SetEntryField(entry, "Notes", f.Notes)
+	if f.OTP == "" {
+		removeEntryField(entry, otpField)
+	} else {
+		SetEntryField(entry, otpField, f.OTP)
+	}
+	ProtectSecrets(entry)
+	touchEntry(entry)
+}
+
+// touchEntry stamps entry as modified now. Other KeePass clients merge and
+// sort by this time, so every write must update it. The encoder rewrites the
+// wrapper's format flag to match the database version.
+func touchEntry(entry *gokeepasslib.Entry) {
+	now := w.Now()
+	entry.Times.LastModificationTime = &now
+}
+
+// findGroup follows groupPath below root WITHOUT creating anything, returning
+// nil when a segment does not exist. Lookups (remove, list, attach) must use
+// it: EnsureGroup would leave empty groups behind for every mistyped path.
+func findGroup(root *gokeepasslib.Group, groupPath []string) *gokeepasslib.Group {
+	g := root
+	for _, segment := range groupPath {
+		if segment == "" {
+			continue
+		}
+		next := (*gokeepasslib.Group)(nil)
+		for i := range g.Groups {
+			if g.Groups[i].Name == segment {
+				next = &g.Groups[i]
+				break
+			}
+		}
+		if next == nil {
+			return nil
+		}
+		g = next
+	}
+	return g
+}
+
+// findEntry resolves a "Group/Title" description to its group and entry
+// without creating anything. ok is false when either does not exist.
+func findEntry(root *gokeepasslib.Group, description string) (g *gokeepasslib.Group, e *gokeepasslib.Entry, ok bool) {
+	groupPath, title, err := SplitDescriptionPath(description)
+	if err != nil {
+		return nil, nil, false
+	}
+	if g = findGroup(root, groupPath); g == nil {
+		return nil, nil, false
+	}
+	e, ok = findEntryByTitle(g, title)
+	return g, e, ok
 }
 
 // EnsureGroup traverses the group tree from root following groupPath, creating

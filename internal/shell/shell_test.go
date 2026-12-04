@@ -31,7 +31,7 @@ func TestNew(t *testing.T) {
 		t.Skip("skipping TestNew: stdin is not a TTY")
 	}
 
-	completionFn := func(prefix string) []string {
+	completionFn := func(_, prefix string) []string {
 		// Return a fixed set of candidates for testing purposes.
 		all := []string{"add", "get", "list", "delete"}
 		var matches []string
@@ -62,7 +62,7 @@ func TestNewNonTTY(t *testing.T) {
 		t.Skip("skipping TestNewNonTTY: stdin is a TTY, need non-TTY environment")
 	}
 
-	completionFn := func(prefix string) []string { return nil }
+	completionFn := func(_, prefix string) []string { return nil }
 
 	// We accept either success or failure here — the important thing is no panic.
 	s, err := shell.New(completionFn)

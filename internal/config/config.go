@@ -48,6 +48,12 @@ type Config struct {
 	// Defaults to ~/.master.pass to match migrate-kdbx defaults.
 	// When empty, the password is read interactively at startup.
 	KDBXPassFile string `json:"kdbx_pass_file"`
+
+	// PasswordLength is the length of generated passwords (new, gen).
+	PasswordLength int `json:"password_length"`
+	// ClipboardClearSeconds empties the clipboard that many seconds after a
+	// copy if it still holds the copied secret. 0 disables auto-clear.
+	ClipboardClearSeconds int `json:"clipboard_clear_seconds"`
 }
 
 // resolveHomeDir resolves the current user's home directory from OS state.
@@ -126,6 +132,9 @@ func defaultConfigWithHome(home string) Config {
 		KDBXPath:     filepath.Join(home, "Documents", "Keepass", "master.kdbx"),
 		KDBXKeyFile:  "",
 		KDBXPassFile: filepath.Join(home, ".master.pass"),
+
+		PasswordLength:        20,
+		ClipboardClearSeconds: 45,
 	}
 }
 

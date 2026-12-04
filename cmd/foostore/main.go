@@ -1,5 +1,6 @@
 // main is the thin entry point for the foostore binary.
-// It handles the -version flag, sets up a signal-cancellable context,
+// It handles the backend-free invocations (-version, fish, the clipboard
+// helper), sets up a signal-cancellable context,
 // initialises the CLI, and exits with the code returned by Run.
 // All command logic lives in internal/cli.
 package main
@@ -12,34 +13,15 @@ import (
 	"syscall"
 
 	"github.com/snonux/foostore/internal/cli"
+	"github.com/snonux/foostore/internal/clipboard"
 	"github.com/snonux/foostore/internal/version"
 )
 
 func main() {
 	args := os.Args[1:]
 
-	// Handle -version / --version before passing args to the CLI so that
-	// `foostore -version` exits early without initialising any backend.
-	// We check manually rather than using flag.Parse() because that package
-	// rejects unknown flags (e.g. --backend, --kdbx-path) before the CLI
-	// dispatcher gets a chance to handle them.
-	if len(args) == 1 && (args[0] == "-version" || args[0] == "--version") {
-		fmt.Println(version.Version)
-		os.Exit(0)
-	}
-
-	// Short-circuit the "fish" subcommand: it emits a purely static shell
-	// integration script and needs no backend, cipher, store, git, or shell
-	// initialisation.  Skipping cli.New avoids the KeePass Argon2 KDF cost
-	// (~1.8s), which makes every interactive fish shell startup that sources
-	// `foostore fish | source` correspondingly faster.
-	if len(args) == 1 && args[0] == "fish" {
-		binaryPath, err := os.Executable()
-		if err != nil {
-			binaryPath = "foostore"
-		}
-		fmt.Print(cli.FishIntegrationScript(binaryPath))
-		os.Exit(0)
+	if ec, handled := runWithoutBackend(args); handled {
+		os.Exit(ec)
 	}
 
 	// Cancel the context on SIGINT or SIGTERM so that long-running operations
@@ -63,6 +45,37 @@ func main() {
 	}
 
 	os.Exit(c.Run(ctx, args))
+}
+
+// runWithoutBackend handles the invocations that must not initialise a
+// backend (no passphrase prompt, no KDF cost). It returns the exit code and
+// whether it handled args.
+func runWithoutBackend(args []string) (int, bool) {
+	if len(args) != 1 {
+		return 0, false
+	}
+	switch args[0] {
+	case "-version", "--version":
+		// Checked manually rather than with flag.Parse(), which would reject
+		// the flags the CLI dispatcher handles itself (--backend, --kdbx-path).
+		fmt.Println(version.Version)
+	case "fish":
+		// The fish integration script is static. Skipping cli.New avoids the
+		// KeePass Argon2 KDF cost (~1.8s) on every interactive fish startup
+		// that sources `foostore fish | source`.
+		binaryPath, err := os.Executable()
+		if err != nil {
+			binaryPath = "foostore"
+		}
+		fmt.Print(cli.FishIntegrationScript(binaryPath))
+	case clipboard.ClearHelperArg:
+		// Hidden helper mode: the clipboard auto-clear re-executes this
+		// binary (see clipboard.scheduleClear); its job arrives on stdin.
+		return clipboard.RunClearHelper(os.Stdin), true
+	default:
+		return 0, false
+	}
+	return 0, true
 }
 
 // runMachineRead runs the machine-facing "read" command and returns its exit

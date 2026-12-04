@@ -75,6 +75,9 @@ func (s *kdbxStore) UpsertTextEntry(groupPath []string, title, password, notes s
 	keepass.SetEntryField(entry, "Title", title)
 	keepass.SetEntryField(entry, "Password", password)
 	keepass.SetEntryField(entry, "Notes", notes)
+	// Save locks protected entries, so the password can carry the flag other
+	// KeePass clients expect.
+	keepass.ProtectSecrets(entry)
 	return overwrote, nil
 }
 

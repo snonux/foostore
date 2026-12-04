@@ -779,15 +779,15 @@ func TestParsePickerAction(t *testing.T) {
 }
 
 // TestBuildPickerEntries verifies that buildPickerEntries produces one entry
-// per index with the correct Description, Kind, and non-empty HashSuffix for
-// entries with a hash of sufficient length.
+// per index with the correct Description and Kind, and the non-secret
+// "user @ url" Info for text entries.
 func TestBuildPickerEntries(t *testing.T) {
 	indexes := store.IndexSlice{
 		{Description: "Work/Email", Hash: strings.Repeat("a", 64)},
 		{Description: "images/logo.png", Hash: strings.Repeat("b", 64)},
 	}
 
-	entries := buildPickerEntries(indexes)
+	entries := newTestBackend(t, createTestDB(t)).buildPickerEntries(indexes)
 
 	if len(entries) != 2 {
 		t.Fatalf("buildPickerEntries len = %d; want 2", len(entries))
@@ -799,8 +799,11 @@ func TestBuildPickerEntries(t *testing.T) {
 	if entries[0].Kind != "TEXT" {
 		t.Errorf("entries[0].Kind = %q; want TEXT", entries[0].Kind)
 	}
-	if entries[0].HashSuffix == "" {
-		t.Error("entries[0].HashSuffix must be non-empty when hash length >= 63")
+	if want := "alice @ https://mail.example.com"; entries[0].Info != want {
+		t.Errorf("entries[0].Info = %q; want %q", entries[0].Info, want)
+	}
+	if strings.Contains(entries[0].Info, "secret") {
+		t.Error("picker Info must never contain the password")
 	}
 	// RowID is 1-based, so the first entry must be 1.
 	if entries[0].RowID != 1 {

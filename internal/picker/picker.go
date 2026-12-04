@@ -3,6 +3,7 @@ package picker
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,7 +16,10 @@ type Entry struct {
 	RowID       int
 	Description string
 	Kind        string
-	HashSuffix  string
+	// Info is free, NON-SECRET context shown next to the entry and in the
+	// preview (KeePass: user and URL; geheim: the hash suffix). It is also
+	// fuzzy-searchable, so "gmail alice" finds the right account.
+	Info string
 }
 
 // Selection is the parsed fzf output.
@@ -41,6 +45,18 @@ func Run(ctx context.Context, entries []Entry) (Selection, error) {
 		os.Getenv("FOOSTORE_FZF_OPTS"),
 	)
 
+	out, err := runFzf(ctx, args, input)
+	if err != nil || out == "" {
+		return Selection{}, err
+	}
+	return ParseSelection(out, idToDescription), nil
+}
+
+// runFzf runs fzf with the given arguments and stdin and returns its stdout.
+// "No match" (exit 1) and "cancelled" (exit 130, ESC/Ctrl-C) are an empty
+// result, not an error; any other failure (e.g. exit 2 from a bad option in
+// FOOSTORE_FZF_OPTS) is returned so it is not mistaken for a cancel.
+func runFzf(ctx context.Context, args []string, input string) (string, error) {
 	cmd := exec.CommandContext(ctx, "fzf", args...)
 	cmd.Stdin = strings.NewReader(input)
 	var out bytes.Buffer
@@ -48,11 +64,83 @@ func Run(ctx context.Context, entries []Entry) (Selection, error) {
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		// Non-zero exit (for example ESC cancel) is treated as no selection.
-		return Selection{}, nil
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 130) {
+			return "", nil
+		}
+		return "", fmt.Errorf("fzf failed: %w", err)
 	}
+	return out.String(), nil
+}
 
-	return ParseSelection(out.String(), idToDescription), nil
+// RunQuery shows items in fzf and returns either the selected item or the
+// text the user typed, so a value that is not in the list yet (a new group)
+// can be entered in the same prompt:
+//
+//	enter      → the highlighted item, or the typed text when nothing matches
+//	alt-enter  → the typed text verbatim, even when items match
+//
+// It returns "" when cancelled.
+func RunQuery(ctx context.Context, prompt, header string, items []string) (string, error) {
+	if _, err := exec.LookPath("fzf"); err != nil {
+		return "", fmt.Errorf("fzf not found in PATH")
+	}
+	args := []string{
+		"--height=60%", "--layout=reverse", "--border",
+		"--print-query", "--expect=alt-enter",
+		"--prompt=" + prompt,
+		"--header=" + header,
+		"--color=" + ColorTheme(os.Getenv("FOOSTORE_TUI_THEME")),
+	}
+	out, err := runFzfQuery(ctx, args, strings.Join(items, "\n"))
+	if err != nil {
+		return "", err
+	}
+	return ParseQuery(out), nil
+}
+
+// runFzfQuery is runFzf for --print-query mode, where exit 1 (no match) still
+// carries the typed query on stdout and must not be discarded.
+func runFzfQuery(ctx context.Context, args []string, input string) (string, error) {
+	cmd := exec.CommandContext(ctx, "fzf", args...)
+	cmd.Stdin = strings.NewReader(input)
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) {
+			return "", fmt.Errorf("fzf failed: %w", err)
+		}
+		switch exitErr.ExitCode() {
+		case 1: // no match: the query line is still valid output
+		case 130:
+			return "", nil
+		default:
+			return "", fmt.Errorf("fzf failed: %w", err)
+		}
+	}
+	return out.String(), nil
+}
+
+// ParseQuery decodes fzf --print-query --expect output: line 1 is the typed
+// query, line 2 the pressed key, line 3 the selected item (absent when
+// nothing matched). See RunQuery for the selection rules.
+func ParseQuery(output string) string {
+	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	query := strings.TrimSpace(lines[0])
+	key, selected := "", ""
+	if len(lines) > 1 {
+		key = strings.TrimSpace(lines[1])
+	}
+	if len(lines) > 2 {
+		selected = strings.TrimSpace(lines[2])
+	}
+	if key == "alt-enter" || selected == "" {
+		return query
+	}
+	return selected
 }
 
 // BuildInput formats picker rows as tab-delimited input and builds an id map.
@@ -68,16 +156,34 @@ func BuildInput(entries []Entry) (string, map[string]string) {
 			id,
 			SanitizeField(e.Description),
 			SanitizeField(e.Kind),
-			SanitizeField(e.HashSuffix),
+			SanitizeField(e.Info),
 		)
 	}
 	return b.String(), idToDescription
 }
 
+// ActionKeys are the fzf keys that pick an entry AND choose what to do with
+// it. They are passed to --expect (so fzf reports the key) and bound to
+// "ignore" (so fzf's own default for the key does not also fire).
+var ActionKeys = []string{
+	"ctrl-t", "ctrl-y", "ctrl-o", "ctrl-e",
+	"alt-t", "alt-y", "alt-o", "alt-e", "alt-u", "alt-l", "alt-d", "alt-n",
+}
+
+// ignoreBindings renders "key:ignore,key:ignore,..." for --bind.
+func ignoreBindings(keys []string) string {
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = k + ":ignore"
+	}
+	return strings.Join(parts, ",")
+}
+
 // BuildArgs returns fzf arguments for the interactive picker.
 func BuildArgs(entryCount int, theme, extraOpts string) []string {
-	header := "enter select | ctrl-t/alt-t cat | ctrl-y/alt-y paste | ctrl-o/alt-o open | ctrl-e/alt-e edit | esc cancel"
-	status := fmt.Sprintf("foostore interactive picker | %d entries | metadata preview only", entryCount)
+	header := "enter select | alt-t cat | alt-y copy password | alt-u copy user | alt-l copy url | alt-o open\n" +
+		"alt-e edit | alt-n new entry | alt-d delete | ctrl-t/y/o/e also work | esc cancel"
+	status := fmt.Sprintf("foostore interactive picker | %d entries | no secrets shown", entryCount)
 	args := []string{
 		"--height=80%",
 		"--layout=reverse",
@@ -86,11 +192,11 @@ func BuildArgs(entryCount int, theme, extraOpts string) []string {
 		"--delimiter=\t",
 		"--with-nth=2,3,4",
 		"--prompt=secret> ",
-		"--expect=enter,ctrl-t,ctrl-y,ctrl-o,ctrl-e,alt-t,alt-y,alt-o,alt-e",
-		"--bind=ctrl-t:ignore,ctrl-y:ignore,ctrl-o:ignore,ctrl-e:ignore,alt-t:ignore,alt-y:ignore,alt-o:ignore,alt-e:ignore",
+		"--expect=" + strings.Join(append([]string{"enter"}, ActionKeys...), ","),
+		"--bind=" + ignoreBindings(ActionKeys),
 		"--header=" + header + "\n" + status,
 		"--preview-window=down,6,wrap,border-top",
-		"--preview=printf 'entry: %s\\nkind: %s\\nhash suffix: %s\\n' {2} {3} {4}",
+		"--preview=printf 'entry: %s\\nkind:  %s\\ninfo:  %s\\n' {2} {3} {4}",
 		"--color=" + ColorTheme(theme),
 	}
 	if extra := strings.TrimSpace(extraOpts); extra != "" {

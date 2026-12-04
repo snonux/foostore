@@ -3,7 +3,6 @@ package keepass
 import (
 	"context"
 	"sort"
-	"strings"
 
 	"github.com/snonux/foostore/internal/picker"
 	"github.com/snonux/foostore/internal/store"
@@ -39,30 +38,48 @@ func (b *Backend) FzfInteractive(ctx context.Context) (store.PickerResult, error
 	}
 
 	sort.Sort(indexes)
-	entries := buildPickerEntries(indexes)
+	entries := b.buildPickerEntries(indexes)
 	return runFzfInteractive(ctx, entries)
 }
 
 // buildPickerEntries converts a sorted IndexSlice into picker.Entry rows.
-func buildPickerEntries(indexes store.IndexSlice) []picker.Entry {
+// Info carries the entry's user name and URL (never the password) so the
+// picker list is searchable by account and the preview shows which login a
+// row is; attachment rows get no Info.
+func (b *Backend) buildPickerEntries(indexes store.IndexSlice) []picker.Entry {
+	info := b.entryInfo()
 	entries := make([]picker.Entry, 0, len(indexes))
 	for i, idx := range indexes {
 		kind := "TEXT"
 		if idx.IsBinary() {
 			kind = "BINARY"
 		}
-		hashSuffix := ""
-		if len(idx.Hash) >= 63 {
-			hashSuffix = idx.Hash[53:63]
-		}
 		entries = append(entries, picker.Entry{
 			RowID:       i + 1,
 			Description: idx.Description,
 			Kind:        kind,
-			HashSuffix:  hashSuffix,
+			Info:        info[idx.Description],
 		})
 	}
 	return entries
+}
+
+// entryInfo maps each text entry description to its "user @ url" summary.
+func (b *Backend) entryInfo() map[string]string {
+	info := make(map[string]string)
+	for _, ve := range walkEntries(b.root()) {
+		if ve.isBinary {
+			continue
+		}
+		user, url := getEntryField(ve.entry, "UserName"), getEntryField(ve.entry, "URL")
+		switch {
+		case user != "" && url != "":
+			info[ve.description] = user + " @ " + url
+		default:
+			info[ve.description] = user + url
+		}
+	}
+	return info
 }
 
 // runFzfInteractive calls picker.Run and maps the chosen key to a PickerAction.
@@ -81,20 +98,8 @@ func runFzfInteractive(ctx context.Context, entries []picker.Entry) (store.Picke
 	}, nil
 }
 
-// parsePickerAction maps an fzf key string to a PickerAction.
+// parsePickerAction maps an fzf key string to a PickerAction; the key table
+// lives in the store package so both backends share it.
 func parsePickerAction(keyLine string) (store.PickerAction, bool) {
-	switch strings.TrimSpace(keyLine) {
-	case "", "enter":
-		return store.PickerSelect, true
-	case "ctrl-t", "alt-t":
-		return store.PickerCat, true
-	case "ctrl-y", "alt-y":
-		return store.PickerPaste, true
-	case "ctrl-o", "alt-o":
-		return store.PickerOpen, true
-	case "ctrl-e", "alt-e":
-		return store.PickerEdit, true
-	default:
-		return "", false
-	}
+	return store.ParsePickerAction(keyLine)
 }

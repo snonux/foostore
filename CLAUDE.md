@@ -42,13 +42,16 @@ foostore fish | source   # add this line to the file
 ## Configuration
 
 Config is read from `~/.config/foostore.json` at startup (merged over defaults). Key fields:
-- `data_dir`: Git repo where encrypted `.index` / `.data` file pairs are stored (default: `~/git/foostoredb`)
-- `key_file`: Path to the raw encryption key file (default: `~/.foostore.key`)
-- `export_dir`: Temporary directory for decrypted exports (default: `~/.foostore-export`)
-- `edit_cmd`: Editor used by the `edit` command (default: `$EDITOR`, falling back to `vi`)
+- `backend`: `keepass` (default) or `geheim` (legacy, read-only)
+- `kdbx_path`, `kdbx_pass_file`, `kdbx_key_file`: KeePass database, optional passphrase file and key file
+- `export_dir`: Temporary directory for decrypted exports and editor templates (default: `~/.foostore-export`)
+- `edit_cmd`: Editor used by `new` and `edit` (default: `$EDITOR`, falling back to `vi`); may carry arguments
+- `password_length`: length of generated passwords (default 20)
+- `clipboard_clear_seconds`: clear the clipboard after a copy (default 45, 0 = off)
 - `sync_repos`: List of git remote names to push/pull when syncing
+- geheim only: `data_dir` (default `~/git/foostoredb`), `key_file` (default `~/.foostore.key`)
 
-The PIN (entered at startup or via `$PIN` env var) is used to derive the AES IV; the actual key comes from `key_file`.
+The passphrase (`$PIN`, `kdbx_pass_file`, or a prompt) unlocks the KeePass database. For geheim the PIN derives the AES IV; the key comes from `key_file`.
 
 ## Architecture
 
@@ -62,12 +65,14 @@ internal/store/        – read-only geheim store: walk/search/decrypt/export ov
 internal/store/storetest/ – test-only writer for geheim fixtures (never import from production code)
 internal/keepass/      – default KeePass backend (read/write)
 internal/migrate/      – geheim → KeePass migration (migrate-kdbx)
-internal/clipboard/    – paste password field to OS clipboard (macOS/GNOME)
-internal/shell/        – readline shell with vi mode, tab completion, history dedup
-internal/cli/          – command dispatch, interactive shell loop
+internal/clipboard/    – copy one value to the OS clipboard (pbcopy, wl-copy, xclip, xsel, gpaste-client); detached auto-clear helper
+internal/pwgen/        – crypto/rand password generator
+internal/picker/       – fzf wrapper: entry picker with action keys, query mode for the group picker
+internal/shell/        – readline shell: library vi mode (Ctrl-] = Esc), tab completion, history dedup, prompts
+internal/cli/          – command dispatch, interactive shell loop, new-entry flow, single-entry resolution
 ```
 
-Data storage: every entry is a pair of files in `data_dir`:
+Data storage (legacy geheim only): every entry is a pair of files in `data_dir`:
 - `<sha256(dir)>/<sha256(name)>.index` – encrypted human-readable description/filename
 - `<sha256(dir)>/<sha256(name)>.data`  – encrypted file content
 
@@ -81,4 +86,10 @@ Search (`WalkIndexes`) decrypts every `.index` file and regex-matches against th
 - **Attachments (KeePass backend):** parent text entry plus virtual path `parent/filename`. Use `attach FILE PARENT [NAME] [force]` or `import FILE parent/name [force]` to add; `attachments ENTRY` to list; `export`, `open`, and `rm` use the virtual path.
 - The `shred` command (GNU coreutils) is used when available; falls back to `rm -Pfv`.
 - AES-256-CBC implementation is byte-identical to the original Ruby `geheim.rb` so existing encrypted databases remain readable.
+- **Descriptions (KeePass):** `Group/Sub/Title`, relative to the database's top-level group whatever it is called. `walkEntries` (listing) and `findGroup`/`EnsureGroup` (writing) must agree on this; lookups use the non-creating `findGroup`/`findEntry`.
+- **One entry vs many:** `search`/`cat`/`export` act on every regex match; everything that reads a secret into the clipboard or changes data goes through `CLI.resolveOne` and then `exactTerm` (anchored, quoted). Never pass a picked description back as a raw regex.
+- **Entry text format:** `keepass.Fields` / `FormatFields` / `ParseFields` (Password, User, URL, optional OTP, Notes). All text-entry writes go through `applyFields`; free text goes through `FieldsFromText` so input is never dropped. `new`/`add` use `Create`, which refuses existing entries.
+- **Stale file guard:** the kdbx is held in memory; `save` returns `keepass.ErrChangedOnDisk` if the file changed, and the CLI calls `reloadIfChanged` before every command and after sync/reset/fullcommit.
+- **Plaintext on disk:** anything written to `export_dir` by `new`, `edit` or `open` is shredded with `shredQuietly` on every return path.
+- Capabilities only KeePass has (create, fields, rename, otp, reload) are optional interfaces in `internal/cli/cli_caps.go`, not part of `backend.Backend`.
 - The geheim backend is read-only by construction: `store.Store` depends only on a `Decryptor` and has no git client; `Add`/`Import`/`ImportRecursive`/`Remove`, `Search(ActionEdit)` and the `LoadData` WriteBack return `store.ErrReadOnly`; the CLI wraps the geheim repo in `git.ReadOnly`. Do not reintroduce geheim write paths; new writes go to KeePass.

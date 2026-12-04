@@ -2,8 +2,12 @@ package clipboard
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -128,23 +132,86 @@ func TestExtract_whitespace_only(t *testing.T) {
 	}
 }
 
-// ---- New -------------------------------------------------------------------
+// ---- resolveCommand ---------------------------------------------------------
 
-// TestNew_darwin verifies that New returns the macOS command when UNAME=Darwin.
-func TestNew_darwin(t *testing.T) {
-	t.Setenv("UNAME", "Darwin")
-	c := New("gpaste-client", "pbcopy")
-	if c.cmd != "pbcopy" {
-		t.Errorf("cmd: got %q, want %q", c.cmd, "pbcopy")
+// TestResolveCommand covers the platform selection rules with injected
+// platform facts, so it does not depend on what this machine has installed.
+func TestResolveCommand(t *testing.T) {
+	has := func(names ...string) func(string) bool {
+		return func(n string) bool {
+			for _, x := range names {
+				if x == n {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	tests := []struct {
+		name        string
+		goos, uname string
+		wayland     bool
+		installed   func(string) bool
+		want        string
+	}{
+		{"darwin by GOOS without UNAME", "darwin", "", false, has(), "pbcopy"},
+		{"darwin by UNAME", "linux", "Darwin", false, has(), "pbcopy"},
+		{"configured tool installed", "linux", "", true, has("gpaste-client", "wl-copy"), "gpaste-client"},
+		{"fallback to wl-copy on wayland", "linux", "", true, has("wl-copy", "xclip"), "wl-copy"},
+		{"wl-copy skipped outside wayland", "linux", "", false, has("wl-copy", "xclip"), "xclip -selection clipboard"},
+		{"nothing installed keeps configured", "linux", "", false, has(), "gpaste-client"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(resolveCommand("gpaste-client", "pbcopy", tc.goos, tc.uname, tc.wayland, tc.installed), " ")
+			if got != tc.want {
+				t.Errorf("resolveCommand = %q; want %q", got, tc.want)
+			}
+		})
 	}
 }
 
-// TestNew_linux verifies that New returns the gnome command when UNAME is unset.
-func TestNew_linux(t *testing.T) {
-	t.Setenv("UNAME", "")
-	c := New("gpaste-client", "pbcopy")
-	if c.cmd != "gpaste-client" {
-		t.Errorf("cmd: got %q, want %q", c.cmd, "gpaste-client")
+// TestCanClear: history managers have no safe auto-clear.
+func TestCanClear(t *testing.T) {
+	for cmd, want := range map[string]bool{"wl-copy": true, "/usr/bin/xclip": true, "gpaste-client": false} {
+		if got := (&Clipboard{argv: []string{cmd}}).CanClear(); got != want {
+			t.Errorf("CanClear(%s) = %v; want %v", cmd, got, want)
+		}
+	}
+	if (&Clipboard{}).CanClear() {
+		t.Error("CanClear with no command should be false")
+	}
+}
+
+// TestRunClearHelper drives the helper body with fake read/clear commands: it
+// must clear only while the clipboard still holds the copied value.
+func TestRunClearHelper(t *testing.T) {
+	dir := t.TempDir()
+	clip := filepath.Join(dir, "clip")
+	sum := sha256.Sum256([]byte("s3cr3t"))
+	job := func() string {
+		b, _ := json.Marshal(clearJob{
+			AfterMillis: 1,
+			SHA256:      hex.EncodeToString(sum[:]),
+			Read:        []string{"cat", clip},
+			Clear:       []string{"rm", clip},
+		})
+		return string(b)
+	}
+	for content, wantCleared := range map[string]bool{"s3cr3t": true, "something else": false} {
+		if err := os.WriteFile(clip, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if ec := RunClearHelper(strings.NewReader(job())); ec != 0 {
+			t.Fatalf("RunClearHelper = %d", ec)
+		}
+		_, err := os.Stat(clip)
+		if cleared := os.IsNotExist(err); cleared != wantCleared {
+			t.Errorf("content %q: cleared = %v; want %v", content, cleared, wantCleared)
+		}
+	}
+	if ec := RunClearHelper(strings.NewReader("not json")); ec != 2 {
+		t.Errorf("malformed job exit = %d; want 2", ec)
 	}
 }
 
@@ -152,7 +219,7 @@ func TestNew_linux(t *testing.T) {
 
 // TestPaste_empty_cmd verifies that Paste returns an error when no command is configured.
 func TestPaste_empty_cmd(t *testing.T) {
-	c := &Clipboard{cmd: ""}
+	c := &Clipboard{}
 	err := c.Paste(context.Background(), "user:pass")
 	if err == nil {
 		t.Fatal("expected error for empty cmd, got nil")
@@ -170,7 +237,7 @@ func TestPaste_password_reaches_stdin(t *testing.T) {
 		t.Fatalf("WriteFile script: %v", err)
 	}
 
-	c := &Clipboard{cmd: script}
+	c := &Clipboard{argv: []string{script}}
 	if err := c.Paste(context.Background(), "user:s3cr3t"); err != nil {
 		t.Fatalf("Paste: %v", err)
 	}
@@ -197,7 +264,7 @@ func TestPaste_password_reaches_stdin(t *testing.T) {
 // TestPaste_bad_command verifies that Paste returns an error when the clipboard
 // command does not exist.
 func TestPaste_bad_command(t *testing.T) {
-	c := &Clipboard{cmd: "/nonexistent/command"}
+	c := &Clipboard{argv: []string{"/nonexistent/command"}}
 	err := c.Paste(context.Background(), "user:pass")
 	if err == nil {
 		t.Fatal("expected error for nonexistent command, got nil")

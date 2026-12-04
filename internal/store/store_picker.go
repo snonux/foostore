@@ -22,6 +22,10 @@ const (
 	PickerPaste  PickerAction = "paste"
 	PickerOpen   PickerAction = "open"
 	PickerEdit   PickerAction = "edit"
+	PickerUser   PickerAction = "user" // copy the user name
+	PickerURL    PickerAction = "url"  // copy the URL
+	PickerRemove PickerAction = "rm"   // delete (still asks for confirmation)
+	PickerNew    PickerAction = "new"  // create a new entry; ignores the selection
 )
 
 // PickerResult is the selected description plus the desired action from fzf.
@@ -62,8 +66,8 @@ func (s *Store) FzfInteractive(ctx context.Context) (PickerResult, error) {
 }
 
 // buildPickerEntries converts a sorted IndexSlice into picker.Entry values,
-// annotating each entry with its kind (TEXT/BINARY) and a short hash suffix
-// for visual disambiguation in the fzf list.
+// annotating each entry with its kind (TEXT/BINARY) and, as picker Info, a
+// short hash suffix for visual disambiguation in the fzf list.
 func buildPickerEntries(indexes IndexSlice) []picker.Entry {
 	entries := make([]picker.Entry, 0, len(indexes))
 	for i, idx := range indexes {
@@ -71,15 +75,15 @@ func buildPickerEntries(indexes IndexSlice) []picker.Entry {
 		if idx.IsBinary() {
 			kind = "BINARY"
 		}
-		hashSuffix := ""
+		info := ""
 		if len(idx.Hash) >= 63 {
-			hashSuffix = idx.Hash[53:63]
+			info = "hash ..." + idx.Hash[53:63]
 		}
 		entries = append(entries, picker.Entry{
 			RowID:       i + 1,
 			Description: idx.Description,
 			Kind:        kind,
-			HashSuffix:  hashSuffix,
+			Info:        info,
 		})
 	}
 	return entries
@@ -140,6 +144,12 @@ func parsePickerResult(output string, idToDescription map[string]string) PickerR
 	}
 }
 
+// ParsePickerAction is the exported form of parsePickerAction so every
+// backend maps picker keys identically.
+func ParsePickerAction(keyLine string) (PickerAction, bool) {
+	return parsePickerAction(keyLine)
+}
+
 // parsePickerAction maps an fzf key line (e.g. "ctrl-t", "enter") to a typed
 // PickerAction. Returns (action, true) on a recognised key, ("", false) otherwise.
 func parsePickerAction(keyLine string) (PickerAction, bool) {
@@ -154,6 +164,14 @@ func parsePickerAction(keyLine string) (PickerAction, bool) {
 		return PickerOpen, true
 	case "ctrl-e", "alt-e":
 		return PickerEdit, true
+	case "alt-u":
+		return PickerUser, true
+	case "alt-l":
+		return PickerURL, true
+	case "alt-d":
+		return PickerRemove, true
+	case "alt-n":
+		return PickerNew, true
 	default:
 		return "", false
 	}

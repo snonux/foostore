@@ -15,7 +15,7 @@ func TestPrefixCompleterDo(t *testing.T) {
 	candidates := []string{"add", "edit", "export", "ls", "search"}
 
 	p := &prefixCompleter{
-		fn: func(prefix string) []string {
+		fn: func(_, prefix string) []string {
 			var out []string
 			for _, c := range candidates {
 				if strings.HasPrefix(c, prefix) {
@@ -98,55 +98,42 @@ func TestPrefixCompleterDo(t *testing.T) {
 	}
 }
 
-// TestVIInputFilter verifies vi-style modal key translation used by shell and
-// PIN prompts through FuncFilterInputRune.
+// TestVIInputFilter verifies the only translation the filter performs:
+// Ctrl-] becomes Esc (readline's VimMode does the editing itself).
 func TestVIInputFilter(t *testing.T) {
 	v := newVIInputFilter()
-
-	// Insert mode passes regular typing through unchanged.
-	if r, ok := v.filter('x'); !ok || r != 'x' {
-		t.Fatalf("insert mode passthrough got (%q,%v), want ('x',true)", r, ok)
-	}
-
-	// Esc enters normal mode and is swallowed.
-	if r, ok := v.filter(readline.CharEsc); ok || r != 0 {
-		t.Fatalf("esc got (%q,%v), want (0,false)", r, ok)
-	}
-
-	// Normal-mode movement mappings.
 	cases := []struct {
+		name string
 		in   rune
 		want rune
 	}{
-		{'h', readline.CharBackward},
-		{'j', readline.CharNext},
-		{'k', readline.CharPrev},
-		{'l', readline.CharForward},
-		{'w', readline.MetaForward},
-		{'b', readline.MetaBackward},
-		{'0', readline.CharLineStart},
-		{'$', readline.CharLineEnd},
+		{"ctrl-] becomes esc", ctrlRightBracket, readline.CharEsc},
+		{"letters pass through", 'x', 'x'},
+		{"esc passes through", readline.CharEsc, readline.CharEsc},
+		{"enter passes through", readline.CharEnter, readline.CharEnter},
 	}
 	for _, tc := range cases {
 		if r, ok := v.filter(tc.in); !ok || r != tc.want {
-			t.Fatalf("normal mapping %q got (%q,%v), want (%q,true)", tc.in, r, ok, tc.want)
+			t.Errorf("%s: got (%q,%v), want (%q,true)", tc.name, r, ok, tc.want)
 		}
 	}
+}
 
-	// "i" returns to insert mode and is swallowed.
-	if r, ok := v.filter('i'); ok || r != 0 {
-		t.Fatalf("i got (%q,%v), want (0,false)", r, ok)
+// TestShouldSaveHistory covers the dedup rule the ReadLine comment promises.
+func TestShouldSaveHistory(t *testing.T) {
+	cases := []struct {
+		line, last string
+		want       bool
+	}{
+		{"ls", "", true},
+		{"ls", "ls", false},
+		{"ls", "cat x", true},
+		{"", "ls", false},
 	}
-	if r, ok := v.filter('z'); !ok || r != 'z' {
-		t.Fatalf("insert mode after i got (%q,%v), want ('z',true)", r, ok)
-	}
-
-	// Ctrl-] should also enter normal mode.
-	if r, ok := v.filter(29); ok || r != 0 {
-		t.Fatalf("ctrl-] got (%q,%v), want (0,false)", r, ok)
-	}
-	if r, ok := v.filter('h'); !ok || r != readline.CharBackward {
-		t.Fatalf("normal mode after ctrl-] got (%q,%v), want (CharBackward,true)", r, ok)
+	for _, tc := range cases {
+		if got := shouldSaveHistory(tc.line, tc.last); got != tc.want {
+			t.Errorf("shouldSaveHistory(%q, %q) = %v; want %v", tc.line, tc.last, got, tc.want)
+		}
 	}
 }
 
