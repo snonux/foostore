@@ -24,7 +24,7 @@ func TestRmConfirmation(t *testing.T) {
 		{"-y after the term deletes", "", []string{"rm", "mail/gmail2", "-y"}, 0, "", []string{"mail/gmail2"}, []string{"mail/gmail"}},
 		{"--yes ignores a no on stdin", "n\n", []string{"rm", "--yes", "Machine/token"}, 0, "", []string{"Machine/token"}, nil},
 		{"y on stdin deletes", "y\n", []string{"rm", "mail/gmail2"}, 0, "", []string{"mail/gmail2"}, nil},
-		{"end of input keeps", "", []string{"rm", "mail/gmail2"}, 1, "nothing deleted", nil, []string{"mail/gmail2"}},
+		{"end of input keeps and hints at --yes", "", []string{"rm", "mail/gmail2"}, 1, "use: rm --yes", nil, []string{"mail/gmail2"}},
 		{"n keeps", "n\n", []string{"rm", "mail/gmail2"}, 1, "nothing deleted", nil, []string{"mail/gmail2"}},
 		{"ambiguous with --yes refused", "", []string{"rm", "--yes", "mail/g"}, 1, "matches 2 entries", nil, []string{"mail/gmail", "mail/gmail2"}},
 		{"missing with --yes refused", "", []string{"rm", "--yes", "mail/nope"}, 1, "no entry matches", nil, []string{"mail/gmail"}},
