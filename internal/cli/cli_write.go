@@ -80,8 +80,8 @@ func writeCommand(ctx context.Context, argv []string, stdin *os.File) int {
 	return executeWrite(ctx, &cfg, opts, create, value)
 }
 
-// parseWriteFlags parses write's flags: read's flag set (minus the meaning of
-// --raw) plus --create. --field is required; which names are writable is
+// parseWriteFlags parses write's flags: read's flag set without --raw, plus
+// --create. --field is required; which names are writable is
 // keepass.WriteField's decision, so the list lives in one place.
 func parseWriteFlags(argv []string) (opts readFlags, create bool, err error) {
 	rest := make([]string, 0, len(argv))
@@ -89,6 +89,11 @@ func parseWriteFlags(argv []string) (opts readFlags, create bool, err error) {
 		if arg == "--" {
 			rest = append(rest, argv[i:]...)
 			break
+		}
+		if arg == "--raw" {
+			// read accepts --raw as a self-documenting no-op; for write it
+			// means nothing, so it is refused rather than silently ignored.
+			return opts, false, errors.New("--raw is a read flag; write always stores the value as is")
 		}
 		if arg == "--create" {
 			if create {

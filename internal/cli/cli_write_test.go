@@ -123,6 +123,7 @@ func TestWriteMachineFailures(t *testing.T) {
 		{"geheim backend refused", nil, func(db string) []string {
 			return []string{"--backend", "geheim", "--kdbx-path", db, "--field", "Password", "Machine/token"}
 		}, readExitUsage},
+		{"--raw is refused", nil, func(db string) []string { return []string{"--kdbx-path", db, "--raw", "--field", "Password", "Machine/token"} }, readExitUsage},
 		{"two references are usage", nil, func(db string) []string { return []string{"--kdbx-path", db, "--field", "Password", "a", "b"} }, readExitUsage},
 		{"value fd 1 refused", map[string]string{writeValueFDEnv: "1"}, func(db string) []string {
 			return []string{"--kdbx-path", db, "--field", "Password", "Machine/token"}
