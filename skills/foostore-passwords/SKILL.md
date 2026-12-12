@@ -83,6 +83,27 @@ literal `/` or `\` flatten into misleading paths: do not write through such a
 path; use a KeePass client instead. Machine references follow the actual
 group structure.
 
+## Choose the path
+
+Pick the path from the vault's existing layout before writing; never invent
+a new top-level group. List neighbours with anchored searches, which print
+descriptions and a short hash, never secrets:
+
+```sh
+foostore search '^[^/]+/'                 # top-level groups in use
+foostore search '^pass/[^/]*f3s'           # e.g. the f3s web logins
+```
+
+Decide by who uses the entry. A login a person types into a browser or app
+goes with the other human logins and copies their naming (in the default
+vault: `pass/<hostname>.txt`, with subgroups such as `pass/cloud/`). A secret
+only machines consume (deploy keys, API tokens, TLS keys, gonf or Kubernetes
+inputs) goes with the other machine secrets (there: `Infra/<name>`, file
+secrets as an attachment on `Infra/<name>.priv` or `.b64`). If a person and a
+machine both use it, file it as the human login and point the machine at that
+path. Fill `User` and `URL` the way the neighbours do; extra URLs go in Notes.
+Tell the user the final path and username, never the password.
+
 ## Add
 
 Use canonical write descriptions: no backslashes, surrounding whitespace,
@@ -111,6 +132,19 @@ foostore --backend keepass add 'Services/example.com' < /secure/input/new-entry.
 
 The field parser trims leading/trailing whitespace of each field and cannot
 represent a multiline password; stop if those bytes must be preserved.
+
+A headless login from start to finish, without the secret reaching a command
+line or tool output (`gen` prints only the password; it unlocks the vault):
+
+```sh
+umask 077; f=$(mktemp)
+{ printf 'Password: '; foostore gen 32 -n; printf 'User: paul\nURL: https://app.example.org\nNotes:\nhttps://app.lan.example.org\n'; } > "$f"
+foostore add 'pass/app.example.org.txt' < "$f"; shred -u "$f"
+foostore read --field UserName --exact --raw --non-interactive -- 'pass/app.example.org.txt'
+```
+
+Each `foostore` invocation unlocks the vault again (seconds for Argon2), so
+batch the work and expect each read to take a moment.
 
 `import FILE DEST` stores a file. A destination without any dot is treated as
 a directory and has the source basename appended, so use a deliberate literal
@@ -165,6 +199,23 @@ claim the edit succeeded. There is no exact non-interactive field-write command.
 `foostore shred` cleans the entire export directory, so use it only when that
 scope is intended. Do not sync remote repositories or reset the vault unless
 requested.
+
+## Move, delete, save
+
+- `foostore mv '^Infra/old$' 'pass/new.txt'` renames or regroups one entry
+  without a terminal when the anchored term matches exactly one entry. Check
+  both paths with `search` afterwards.
+- `rm` asks `(y/n)` on stdin. Without a terminal it deletes only if it reads
+  `y`; at end of input it deletes **nothing and still exits 0**. After
+  confirming that an anchored search lists exactly the one entry, run
+  `printf 'y\n' | foostore rm '^Infra/old$'`, then prove the absence with
+  `foostore read ... ; echo $?` (expect `4`).
+- Writes save the `.kdbx` file directly; there is nothing else to save.
+  `commit`, `fullcommit` and `sync` are git commands on the directory holding
+  the `.kdbx`, and are no-ops (an info message) when it is not a git
+  repository, as for the default vault, which a file sync such as Syncthing
+  replicates. Check with `git -C "$(dirname <kdbx_path>)" rev-parse` before
+  telling anyone a write was committed or synced.
 
 ## Legacy geheim vaults
 
