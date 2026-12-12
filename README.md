@@ -34,11 +34,13 @@ foostore paste github         # copy the password; fzf asks if several entries m
 foostore user github          # copy the user name (url: the URL, otp: the TOTP code)
 foostore edit github          # edit Password/User/URL/OTP/Notes in $EDITOR
 foostore mv web/github dev/github
+foostore rm web/github        # asks y/n; anything but y (or end of input) keeps it and exits 1
+foostore rm --yes web/github  # no prompt (also -y); the term must select exactly one entry
 foostore gen 32               # print a random password (-c copies it, -n without symbols)
 foostore help paste           # usage of one command
 ```
 
-Search terms are regular expressions. `search`, `cat`, `export` and `pathexport` act on every match; `paste`, `user`, `url`, `otp`, `edit`, `open`, `mv` and `rm` act on exactly one entry. A term that equals an entry name selects that entry even if longer names also match; otherwise several matches open the fuzzy picker (or are an error when there is no terminal). No command treats a missing term as "all entries".
+Search terms are regular expressions. `search`, `cat`, `export` and `pathexport` act on every match; `paste`, `user`, `url`, `otp`, `edit`, `open`, `mv` and `rm` act on exactly one entry. A term that equals an entry name selects that entry even if longer names also match; otherwise several matches open the fuzzy picker (or are an error when there is no terminal). No command treats a missing term as "all entries". `rm --yes` never opens the picker: an ambiguous term is an error even on a terminal.
 
 `new`/`add` never overwrites an existing entry. `import` stores files that are not in the `Password:`/`User:`/`URL:`/`Notes:` text format as an attachment on a new entry, byte for byte.
 

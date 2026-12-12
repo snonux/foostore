@@ -73,6 +73,7 @@ func TestGeheimWriteCommandsRefused(t *testing.T) {
 		{"attach", func(f geheimFixture) []string { return []string{"attach", f.srcFile, "existing/note.txt"} }},
 		{"edit", func(geheimFixture) []string { return []string{"edit", "existing/note.txt"} }},
 		{"rm", func(geheimFixture) []string { return []string{"rm", "existing/note.txt"} }},
+		{"rm --yes", func(geheimFixture) []string { return []string{"rm", "--yes", "existing/note.txt"} }},
 		{"commit", func(geheimFixture) []string { return []string{"commit"} }},
 		{"reset", func(geheimFixture) []string { return []string{"reset"} }},
 		{"fullcommit", func(geheimFixture) []string { return []string{"fullcommit"} }},

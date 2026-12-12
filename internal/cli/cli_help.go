@@ -35,7 +35,7 @@ var helpGroups = []helpGroup{
 		"new|add [PATH] [--gen N] [--user U] [--url URL]\tcreate an entry in $EDITOR (generated password); reads stdin when piped",
 		"edit [TERM]\tedit an entry in $EDITOR",
 		"mv ENTRY NEWPATH\trename or move an entry",
-		"rm [TERM]\tdelete one entry or attachment (asks y/n)",
+		"rm [--yes] [TERM]\tdelete one entry or attachment (asks y/n; --yes/-y: no prompt, TERM must match one entry)",
 		"import FILE [DEST] [force]\tstore a file (as attachment unless it is field text)",
 		"import_r DIRECTORY [DEST]\timport a directory tree",
 		"attach FILE PARENT [NAME] [force]\tattach a file to an existing entry",

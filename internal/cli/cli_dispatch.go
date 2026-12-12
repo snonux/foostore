@@ -338,7 +338,8 @@ func (c *CLI) dispatchSearch(ctx context.Context, argv []string, cmd string) (in
 	case "open", "edit":
 		return c.cmdOne(ctx, cmd, term)
 	case "rm":
-		return c.cmdRm(ctx, term)
+		// rm parses its own --yes flag, so it gets argv, not argv[1].
+		return c.cmdRm(ctx, argv)
 	case "attachments":
 		return c.cmdAttachmentsOf(ctx, term)
 	default:

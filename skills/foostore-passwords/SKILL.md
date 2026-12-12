@@ -205,11 +205,12 @@ requested.
 - `foostore mv '^Infra/old$' 'pass/new.txt'` renames or regroups one entry
   without a terminal when the anchored term matches exactly one entry. Check
   both paths with `search` afterwards.
-- `rm` asks `(y/n)` on stdin. Without a terminal it deletes only if it reads
-  `y`; at end of input it deletes **nothing and still exits 0**. After
-  confirming that an anchored search lists exactly the one entry, run
-  `printf 'y\n' | foostore rm '^Infra/old$'`, then prove the absence with
-  `foostore read ... ; echo $?` (expect `4`).
+- Without a terminal, delete with `foostore rm --yes '^Infra/old$'` (alias
+  `-y`). It deletes without a prompt only when the term selects exactly one
+  entry; an ambiguous or missing term exits 1 and deletes nothing. Plain `rm`
+  asks `(y/n)` on stdin; anything but `y`, including end of input, keeps the
+  entry, prints `nothing deleted` and exits 1. Check the exit status, then
+  prove the absence with `foostore read ... ; echo $?` (expect `4`).
 - Writes save the `.kdbx` file directly; there is nothing else to save.
   `commit`, `fullcommit` and `sync` are git commands on the directory holding
   the `.kdbx`, and are no-ops (an info message) when it is not a git

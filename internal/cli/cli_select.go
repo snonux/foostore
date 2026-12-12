@@ -53,6 +53,13 @@ func (c *CLI) matches(ctx context.Context, term string, textOnly bool) (store.In
 // ok is false without an error when the user cancelled the picker. No match,
 // or several matches without a terminal to ask on, is an error.
 func (c *CLI) resolveOne(ctx context.Context, term string, textOnly bool) (description string, ok bool, err error) {
+	return c.resolveOneWith(ctx, term, textOnly, c.interactive())
+}
+
+// resolveOneWith is resolveOne with the picker made explicit: allowPick false
+// turns "several matches" and "no term" into errors even on a terminal. Used
+// by "rm --yes", which must delete only what the term alone pins down.
+func (c *CLI) resolveOneWith(ctx context.Context, term string, textOnly, allowPick bool) (description string, ok bool, err error) {
 	found, err := c.matches(ctx, term, textOnly)
 	if err != nil {
 		return "", false, err
@@ -70,9 +77,9 @@ func (c *CLI) resolveOne(ctx context.Context, term string, textOnly bool) (descr
 			return term, true, nil
 		}
 	}
-	if !c.interactive() {
+	if !allowPick {
 		if term == "" {
-			return "", false, fmt.Errorf("this command needs an entry name (there is no terminal to pick one on)")
+			return "", false, fmt.Errorf("this command needs an entry name (there is no terminal to pick one on, or picking is off)")
 		}
 		return "", false, ambiguousError(term, found)
 	}

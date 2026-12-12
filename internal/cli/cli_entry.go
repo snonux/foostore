@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"git.buetow.org/foostore/internal/keepass"
 	"git.buetow.org/foostore/internal/store"
 )
 
@@ -184,15 +185,25 @@ func (c *CLI) cmdOne(ctx context.Context, cmd, term string) (int, string) {
 	return c.cmdSearchAction(ctx, exactTerm(desc), action, c.makeActionFn(ctx, action))
 }
 
-// cmdRm deletes one entry (or one attachment) after the backend's y/n
-// confirmation. It is deliberately single-entry: a regex that happens to
-// match more than intended must not walk the user through deleting them all.
-func (c *CLI) cmdRm(ctx context.Context, term string) (int, string) {
+// cmdRm deletes one entry (or one attachment): rm [--yes|-y] [TERM].
+//
+// It is deliberately single-entry: a regex that happens to match more than
+// intended must not walk the user through deleting them all. Without --yes
+// the backend asks y/n on stdin, and anything but "y" (including end of
+// input) exits 1 with "nothing deleted", so scripts never mistake a kept
+// entry for a deletion. With --yes the prompt is skipped, but only when the
+// term on its own resolves to exactly one entry: the fzf picker is never
+// offered, an ambiguous term is an error.
+func (c *CLI) cmdRm(ctx context.Context, argv []string) (int, string) {
 	if err := c.st.CheckWritable("rm"); err != nil {
 		warn(err.Error())
 		return 1, ""
 	}
-	desc, ok, err := c.resolveOne(ctx, term, false)
+	argv, yes := stripYesFlag(argv)
+	if yes {
+		return c.cmdRmYes(ctx, c.searchTerm(argv))
+	}
+	desc, ok, err := c.resolveOne(ctx, c.searchTerm(argv), false)
 	if err != nil {
 		warn(err.Error())
 		return 1, ""
@@ -201,8 +212,55 @@ func (c *CLI) cmdRm(ctx context.Context, term string) (int, string) {
 		return 0, ""
 	}
 	if err := c.st.Remove(ctx, exactTerm(desc), os.Stdin); err != nil {
-		warn(err.Error())
+		warn(rmErrorMessage(err))
 		return 1, ""
 	}
 	return 0, ""
+}
+
+// cmdRmYes is "rm --yes TERM": resolve without a picker, delete without a
+// prompt. Backends without an exact remover (none today besides the
+// read-only geheim store, refused earlier) report "not supported".
+func (c *CLI) cmdRmYes(ctx context.Context, term string) (int, string) {
+	r, ok := c.st.(exactRemover)
+	if !ok {
+		warn(c.errUnsupported("rm --yes").Error())
+		return 1, ""
+	}
+	desc, _, err := c.resolveOneWith(ctx, term, false, false)
+	if err != nil {
+		warn(err.Error())
+		return 1, ""
+	}
+	if err := r.RemoveExact(ctx, desc); err != nil {
+		warn(err.Error())
+		return 1, ""
+	}
+	logMsg("Deleted " + desc)
+	return 0, ""
+}
+
+// stripYesFlag removes --yes/-y from rm's arguments (anywhere after the
+// command name) and reports whether it was present.
+func stripYesFlag(argv []string) ([]string, bool) {
+	out := make([]string, 0, len(argv))
+	yes := false
+	for i, a := range argv {
+		if i > 0 && (a == "--yes" || a == "-y") {
+			yes = true
+			continue
+		}
+		out = append(out, a)
+	}
+	return out, yes
+}
+
+// rmErrorMessage words a failed rm. An unconfirmed delete gets a hint at
+// --yes when the cause was end of input (no terminal, empty pipe), the case
+// where a human did not just say "n".
+func rmErrorMessage(err error) string {
+	if keepass.IsEndOfInput(err) {
+		return err.Error() + "; to delete without a prompt use: rm --yes TERM"
+	}
+	return err.Error()
 }

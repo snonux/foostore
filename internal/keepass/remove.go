@@ -3,6 +3,7 @@ package keepass
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,7 +14,24 @@ import (
 	"git.buetow.org/foostore/internal/store"
 )
 
-// Remove finds all indexes matching searchTerm and prompts before deleting.
+// ErrNotConfirmed reports that Remove deleted nothing (or not everything it
+// matched) because an entry was not confirmed: the user answered "n", or the
+// input ended before a "y". Callers must not treat it as success: a script
+// piping nothing into rm would otherwise exit 0 with the entry still there.
+var ErrNotConfirmed = errors.New("nothing deleted: not confirmed")
+
+// errEndOfInput marks the variant of ErrNotConfirmed where input ran out, so
+// the CLI can point a headless caller at "rm --yes".
+var errEndOfInput = fmt.Errorf("%w (end of input before a y/n answer)", ErrNotConfirmed)
+
+// IsEndOfInput reports whether err is the ErrNotConfirmed raised because the
+// confirmation input ended (no terminal, empty pipe) rather than a "n".
+func IsEndOfInput(err error) bool { return errors.Is(err, errEndOfInput) }
+
+// Remove finds all indexes matching searchTerm and prompts before deleting
+// each. Only "y" deletes. A "n" keeps that entry and moves on; end of input
+// stops at once. Either way Remove then returns ErrNotConfirmed, so a caller
+// can tell "deleted" from "kept" by the error alone.
 func (b *Backend) Remove(ctx context.Context, searchTerm string, input io.Reader) error {
 	var indexes store.IndexSlice
 	if err := b.WalkIndexes(ctx, searchTerm, func(idx *store.Index) error {
@@ -25,6 +43,7 @@ func (b *Backend) Remove(ctx context.Context, searchTerm string, input io.Reader
 	sort.Sort(indexes)
 
 	scanner := bufio.NewScanner(input)
+	declined := false
 	for _, idx := range indexes {
 		// The list was collected up front: an attachment row disappears with
 		// its parent entry, so rows that no longer exist are skipped instead
@@ -32,27 +51,59 @@ func (b *Backend) Remove(ctx context.Context, searchTerm string, input io.Reader
 		if !b.entryExists(idx.Description) {
 			continue
 		}
-		if err := b.confirmAndRemove(idx, scanner); err != nil {
+		err := b.confirmAndRemove(idx, scanner)
+		switch {
+		case errors.Is(err, errEndOfInput):
+			return err
+		case errors.Is(err, ErrNotConfirmed):
+			declined = true
+		case err != nil:
 			return err
 		}
+	}
+	if declined {
+		return ErrNotConfirmed
 	}
 	return nil
 }
 
-// confirmAndRemove prompts the user for deletion confirmation and removes the
-// entry (or attachment) on "y".
+// RemoveExact deletes the entry or attachment whose description is exactly
+// description, without a prompt. It backs "rm --yes", whose caller has
+// already resolved the term to a single entry; the description is compared
+// literally, never as a regex. A missing description is ErrNotFound and a
+// duplicated one ErrAmbiguous: an unprompted delete must never guess.
+func (b *Backend) RemoveExact(_ context.Context, description string) error {
+	n := 0
+	for _, ve := range walkEntries(b.root()) {
+		if ve.description == description {
+			n++
+		}
+	}
+	switch {
+	case n == 0:
+		return fmt.Errorf("%w: %q", ErrNotFound, description)
+	case n > 1:
+		return fmt.Errorf("%w: %q exists %d times", ErrAmbiguous, description, n)
+	}
+	return b.removeEntry(description)
+}
+
+// confirmAndRemove prompts for deletion and removes the entry (or attachment)
+// on "y". "n" returns ErrNotConfirmed, end of input errEndOfInput; any other
+// answer asks again.
 func (b *Backend) confirmAndRemove(idx *store.Index, scanner *bufio.Scanner) error {
 	for {
 		fmt.Print(idx.String())
 		fmt.Print("You really want to delete this? (y/n): ")
 		if !scanner.Scan() {
-			return nil
+			fmt.Println()
+			return errEndOfInput
 		}
 		switch strings.TrimSpace(scanner.Text()) {
 		case "y":
 			return b.removeEntry(idx.Description)
 		case "n":
-			return nil
+			return ErrNotConfirmed
 		}
 	}
 }

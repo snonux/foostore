@@ -65,7 +65,9 @@ type Backend interface {
 	ImportRecursive(ctx context.Context, directory, destDir string) error
 
 	// Remove finds all indexes matching searchTerm and prompts the user via input
-	// before deleting each matching entry.
+	// before deleting each matching entry. Only "y" deletes; a backend reports
+	// an entry that was not confirmed ("n", end of input) as an error so the
+	// caller never mistakes a kept entry for a deletion.
 	Remove(ctx context.Context, searchTerm string, input io.Reader) error
 
 	// Fzf launches the fzf picker and returns only the selected description.

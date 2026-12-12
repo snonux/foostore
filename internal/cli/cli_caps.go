@@ -33,6 +33,12 @@ type renamer interface {
 	Rename(ctx context.Context, oldDesc, newDesc string) error
 }
 
+// exactRemover deletes one entry or attachment by its exact description,
+// without a prompt (rm --yes).
+type exactRemover interface {
+	RemoveExact(ctx context.Context, description string) error
+}
+
 // otpSource computes TOTP codes (otp).
 type otpSource interface {
 	OTP(ctx context.Context, description string, now time.Time) (code string, remaining int, err error)
