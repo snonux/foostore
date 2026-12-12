@@ -20,6 +20,7 @@
 //   - cli_read.go     — machine-facing `read` command orchestration and exit-code mapping
 //   - cli_read_args.go — MachineReadArgs: detect read invocations and strip the command word
 //   - cli_read_flags.go — read flag table and parseReadFlags
+//   - cli_write.go — machine-facing write: MachineWriteArgs, flags, value source
 //   - cli_read_credentials.go — non-interactive passphrase/key-file resolution for machine read
 //   - cli_read_usage.go — readUsage machine-facing help text (gonf contract document)
 //   - cli_read_unix.go / cli_read_other.go — platform credential FD and owner-only checks
@@ -45,13 +46,13 @@ import (
 
 // CommandList is the canonical list of supported commands, ordered to match
 // the Ruby COMMANDS constant exactly.  Used for tab-completion and `commands`.
-// "read" is the machine-facing exception: it was added for exact raw
-// non-interactive consumption and has no Ruby counterpart.
+// "read" and "write" are the machine-facing exceptions: they were added for
+// exact raw non-interactive use and have no Ruby counterpart.
 var CommandList = []string{
 	"ls", "search", "cat", "paste", "user", "url", "otp", "get", "new", "add", "gen", "export", "pathexport",
 	"open", "edit", "mv", "import", "import_r", "attach", "attachments", "rm", "sync", "status", "commit",
 	"reset", "fullcommit", "shred", "migrate-kdbx", "fish", "version", "commands", "help", "shell",
-	"exit", "last", "read",
+	"exit", "last", "read", "write",
 }
 
 // entryCommands are the commands whose argument is an entry, used to decide

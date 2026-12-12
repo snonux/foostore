@@ -143,6 +143,16 @@ foostore add 'pass/app.example.org.txt' < "$f"; shred -u "$f"
 foostore read --field UserName --exact --raw --non-interactive -- 'pass/app.example.org.txt'
 ```
 
+Field by field, without a file: `foostore write` sets one field from stdin
+and creates the entry with `--create` (canonical references only). It uses
+the machine-read credentials and exit codes (see Retrieve), so it needs
+`FOOSTORE_READ_PASSPHRASE_FD` or `kdbx_pass_file`, not `PIN`:
+
+```sh
+foostore gen 32 -n | foostore write --field Password --create --exact --non-interactive -- 'pass/app.example.org.txt'
+printf 'paul\n' | foostore write --field UserName --exact --non-interactive -- 'pass/app.example.org.txt'
+```
+
 Each `foostore` invocation unlocks the vault again (seconds for Argon2), so
 batch the work and expect each read to take a moment.
 
@@ -194,7 +204,20 @@ writers: a write is refused when the database file changed since it was
 loaded, and the operation must then be repeated. Verify the changed field by
 an exact machine read without displaying it, and verify preserved fields when
 performing an automated replacement. If validation fails, report it; do not
-claim the edit succeeded. There is no exact non-interactive field-write command.
+claim the edit succeeded.
+
+Headless, change one field with `foostore write` instead of `edit`: it sets
+exactly the named field (`Password`, `UserName`, `URL`, `Notes`, `OTP`) to
+the bytes on stdin, minus one trailing newline, and keeps every other field.
+A missing entry exits `4` (no `--create` when rotating), and a vault changed
+on disk since it was opened is not overwritten (exit `1`; repeat it). When
+stdin is taken, `FOOSTORE_WRITE_VALUE_FD` names a descriptor carrying the
+value. Never put the value on the command line.
+
+```sh
+foostore gen 32 | foostore write --field Password --exact --non-interactive -- 'Services/example.com'
+printf 'line 1\nline 2\n' | foostore write --field Notes --exact --non-interactive -- 'Services/example.com'
+```
 
 `foostore shred` cleans the entire export directory, so use it only when that
 scope is intended. Do not sync remote repositories or reset the vault unless

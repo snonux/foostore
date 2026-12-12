@@ -139,12 +139,18 @@ func readPassphraseFromFD(fdStr string) (string, error) {
 
 // readBounded reads r to EOF, refusing more than maxCredentialBytes.
 func readBounded(r io.Reader) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(r, maxCredentialBytes+1))
+	return readBoundedN(r, maxCredentialBytes)
+}
+
+// readBoundedN reads r to EOF, refusing more than limit bytes (write's value
+// has its own limit).
+func readBoundedN(r io.Reader, limit int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxCredentialBytes {
-		return nil, fmt.Errorf("more than %d bytes", maxCredentialBytes)
+	if len(data) > limit {
+		return nil, fmt.Errorf("more than %d bytes", limit)
 	}
 	return data, nil
 }

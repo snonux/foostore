@@ -265,6 +265,12 @@ func (c *CLI) dispatchInfo(argv []string, cmd string) (int, bool) {
 		// never look like a successful read with empty output.
 		logMsg("read is the machine-facing command; run it directly: foostore read --help")
 		return readExitUsage, true
+	case "write":
+		// Same as read: the machine-facing write runs before the interactive
+		// CLI exists (MachineWriteArgs); in the shell it must not look like a
+		// successful write.
+		logMsg("write is the machine-facing command; run it directly: foostore write --help")
+		return readExitUsage, true
 	case "help":
 		return printHelpFor(argv[1:]), true
 	case "shell":

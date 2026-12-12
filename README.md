@@ -75,6 +75,18 @@ There is deliberately no `$PIN` or prompt fallback for machine reads: environmen
 
 Unknown backend names fail instead of silently falling through to the legacy backend.
 
+## Machine-Facing Write (`foostore write`)
+
+The counterpart of `read`: it sets exactly one field of one entry, without an editor, prompt, fzf, export or git. It shares `read`'s reference rules, credential sources (`FOOSTORE_READ_PASSPHRASE_FD`, `kdbx_pass_file`; no `$PIN`), `--timeout`, KeePass-only restriction and exit codes.
+
+```bash
+foostore gen 32 | foostore write --field Password --exact --non-interactive -- Vault/api-token
+printf 'alice\n' | foostore write --field UserName --create Vault/new-login
+FOOSTORE_WRITE_VALUE_FD=3 foostore write --field Notes Vault/api-token 3< notes.txt
+```
+
+`--field` is required and is one of `Password`, `UserName`, `URL`, `Notes`, `OTP` (an empty `OTP` removes the attribute); every other field, attachment and custom attribute is kept. The value is read byte for byte from stdin, or from the descriptor named by `FOOSTORE_WRITE_VALUE_FD`, up to 1 MiB; exactly one trailing `\n` is stripped, nothing else. A terminal is refused as the value source. A missing entry is exit `4` unless `--create` is given, which creates it for a canonical reference (one that `ls` would show unchanged, not below an existing entry). An attachment reference, an unwritable field name or a respelled reference is a usage error (`2`); a duplicated identity is `5`. A store that changed on disk since it was opened is never overwritten (exit `1`, repeat the write).
+
 ## Password Management Skill
 
 The [foostore-passwords skill](skills/foostore-passwords/SKILL.md) explains how to

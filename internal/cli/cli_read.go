@@ -121,14 +121,31 @@ func boundedCall[T any](ctx context.Context, fn func() (T, error)) (T, error) {
 	}
 }
 
+// machineCmd names a machine-facing command (read, write) for the shared
+// helpers below: its diagnostics prefix and the usage text printed after a
+// usage error. read and write share config loading, credentials, timeouts and
+// exit codes; only these strings differ.
+type machineCmd struct {
+	name  string
+	usage string
+}
+
+// readCmd is the machine-facing read command.
+var readCmd = machineCmd{name: "read", usage: readUsage}
+
 // ctxFailure reports a timeout or signal cancellation that ended the read at
 // the named stage and returns its exit code; ok is false when err is neither.
 func ctxFailure(err error, timeout time.Duration, stage string) (code int, ok bool) {
+	return readCmd.ctxFailure(err, timeout, stage)
+}
+
+// ctxFailure is the command-neutral form of the package-level ctxFailure.
+func (m machineCmd) ctxFailure(err error, timeout time.Duration, stage string) (code int, ok bool) {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		return readFail(1, fmt.Errorf("read timed out after %s while %s", timeout, stage)), true
+		return m.fail(1, fmt.Errorf("%s timed out after %s while %s", m.name, timeout, stage)), true
 	case errors.Is(err, context.Canceled):
-		return readFail(1, fmt.Errorf("read cancelled by signal while %s", stage)), true
+		return m.fail(1, fmt.Errorf("%s cancelled by signal while %s", m.name, stage)), true
 	}
 	return 0, false
 }
@@ -140,28 +157,34 @@ func ctxFailure(err error, timeout time.Duration, stage string) (code int, ok bo
 // default database and credential sources when the operator's config is
 // unreadable or malformed — that would read from the wrong store.
 func loadReadConfig(ctx context.Context, opts readFlags) (config.Config, int) {
+	return readCmd.loadConfig(ctx, opts)
+}
+
+// loadConfig is loadReadConfig for any machine command; write uses it too,
+// so it never writes to a store a read would not have opened.
+func (m machineCmd) loadConfig(ctx context.Context, opts readFlags) (config.Config, int) {
 	cfg, err := boundedCall(ctx, config.LoadStrict)
 	if err != nil {
-		if code, ok := ctxFailure(err, opts.timeout, "loading the config file"); ok {
+		if code, ok := m.ctxFailure(err, opts.timeout, "loading the config file"); ok {
 			return cfg, code
 		}
-		return cfg, readFail(readExitIO, err)
+		return cfg, m.fail(readExitIO, err)
 	}
 	if opts.kdbxPath != "" {
 		cfg.KDBXPath = opts.kdbxPath
 	}
 
-	// Machine reads are defined for the KeePass backend only: the legacy
-	// geheim store is unauthenticated AES-CBC and must not back new
-	// integrations. Unknown backend names fail here too — they never
-	// silently fall through to a different store.
+	// Machine reads and writes are defined for the KeePass backend only: the
+	// legacy geheim store is unauthenticated AES-CBC (and read-only) and must
+	// not back new integrations. Unknown backend names fail here too — they
+	// never silently fall through to a different store.
 	switch effective := resolveBackend(opts.backend, cfg.Backend); effective {
 	case "keepass":
 		return cfg, 0
 	case "geheim":
-		return cfg, readUsagef("machine-facing read requires the keepass backend (selected %q); the legacy geheim CBC store is not supported for machine reads", effective)
+		return cfg, m.usagef("machine-facing %s requires the keepass backend (selected %q); the legacy geheim CBC store is not supported", m.name, effective)
 	default:
-		return cfg, readUsagef("unknown backend %q; machine-facing read supports only keepass", effective)
+		return cfg, m.usagef("unknown backend %q; machine-facing %s supports only keepass", effective, m.name)
 	}
 }
 
@@ -233,21 +256,33 @@ func readExitFor(err error) int {
 
 // readUsagef reports a usage error on stderr and returns its exit code.
 func readUsagef(format string, args ...any) int {
-	fmt.Fprintf(os.Stderr, "foostore read: "+format+"\n", args...)
-	fmt.Fprint(os.Stderr, readUsage)
+	return readCmd.usagef(format, args...)
+}
+
+// usagef reports a usage error of m on stderr and returns its exit code.
+func (m machineCmd) usagef(format string, args ...any) int {
+	fmt.Fprintf(os.Stderr, "foostore "+m.name+": "+format+"\n", args...)
+	fmt.Fprint(os.Stderr, m.usage)
 	return readExitUsage
 }
 
 // readFail reports a classified failure on stderr and returns its exit code.
 // Messages contain identities and error classes, never secret bytes.
 func readFail(exitCode int, err error) int {
+	return readCmd.fail(exitCode, err)
+}
+
+// fail reports a classified failure of m on stderr and returns exitCode.
+func (m machineCmd) fail(exitCode int, err error) int {
 	hint := ""
 	switch {
+	case m.name != "read":
+		// The hints below describe read's selection rules only.
 	case errors.Is(err, keepass.ErrFieldOnAttachment):
 		hint = "; drop --field to read the raw attachment bytes"
 	case errors.Is(err, keepass.ErrMissingField):
 		hint = "; specify --field NAME (for example --field Password)"
 	}
-	fmt.Fprintf(os.Stderr, "foostore read: %v%s\n", err, hint)
+	fmt.Fprintf(os.Stderr, "foostore %s: %v%s\n", m.name, err, hint)
 	return exitCode
 }

@@ -53,7 +53,13 @@ func MachineReadArgs(args []string) (argv []string, isRead bool, err error) {
 // variable produces: `--kdbx-path $UNSET read ...` arrives as `--kdbx-path
 // read ...`, so the flag ate the command word.
 func errCommandWordSwallowed(flag string) error {
-	return fmt.Errorf("%s is directly followed by %q, the command word — an unset shell variable? Quote the variable, put the flag after the command word, or spell a store literally named read as ./read", flag, "read")
+	return errCommandWordSwallowedBy(flag, "read")
+}
+
+// errCommandWordSwallowedBy is errCommandWordSwallowed for any machine
+// command word (read, write).
+func errCommandWordSwallowedBy(flag, word string) error {
+	return fmt.Errorf("%s is directly followed by %q, the command word — an unset shell variable? Quote the variable, put the flag after the command word, or spell a store literally named %s as ./%s", flag, word, word, word)
 }
 
 // inferredRead returns a copy of args as a read invocation when a read-only

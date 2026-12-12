@@ -30,10 +30,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Short-circuit the machine-facing "read" subcommand before any
-	// interactive initialisation; see runMachineRead.
-	if readArgs, isRead, err := cli.MachineReadArgs(args); isRead {
-		os.Exit(runMachineRead(ctx, readArgs, err))
+	// Short-circuit the machine-facing "write" and "read" subcommands before
+	// any interactive initialisation; see runMachineCommand.
+	if ec, handled := runMachineCommand(ctx, args); handled {
+		os.Exit(ec)
 	}
 
 	// Pass all args to the CLI. New parses --backend and --kdbx-path from them
@@ -95,4 +95,29 @@ func runMachineRead(ctx context.Context, readArgs []string, invocationErr error)
 	// with EPIPE instead.
 	signal.Ignore(syscall.SIGPIPE)
 	return cli.Read(ctx, readArgs)
+}
+
+// runMachineCommand runs args as the machine-facing write or read command
+// when it is one, returning its exit code and whether it handled args. write
+// is detected first so read's flag inference (--field alone means read)
+// cannot turn a mis-ordered write into a read.
+func runMachineCommand(ctx context.Context, args []string) (int, bool) {
+	if writeArgs, isWrite, err := cli.MachineWriteArgs(args); isWrite {
+		return runMachineWrite(ctx, writeArgs, err), true
+	}
+	if readArgs, isRead, err := cli.MachineReadArgs(args); isRead {
+		return runMachineRead(ctx, readArgs, err), true
+	}
+	return 0, false
+}
+
+// runMachineWrite runs the machine-facing "write" command and returns its exit
+// code, bypassing the interactive CLI initialisation like runMachineRead.
+// invocationErr is a usage problem MachineWriteArgs already found.
+func runMachineWrite(ctx context.Context, writeArgs []string, invocationErr error) int {
+	if invocationErr != nil {
+		fmt.Fprintf(os.Stderr, "foostore write: %v\n", invocationErr)
+		return cli.ReadExitUsage
+	}
+	return cli.Write(ctx, writeArgs)
 }

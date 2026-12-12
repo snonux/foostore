@@ -48,6 +48,7 @@ var helpGroups = []helpGroup{
 	}},
 	{"Other", []string{
 		"read [--field NAME] [--exact] [--raw] [--non-interactive] [--timeout DURATION] REFERENCE\tmachine-facing exact read (run as its own command)",
+		"write --field NAME [--create] [--exact] [--non-interactive] [--timeout DURATION] REFERENCE\tmachine-facing exact field write, value on stdin (run as its own command)",
 		"fish\tprint the fish shell integration",
 		"version|commands|help [COMMAND]|shell|exit\t",
 	}},

@@ -86,7 +86,7 @@ func parseReadFlags(argv []string) (readFlags, error) {
 	}
 
 	if len(rest) != 1 {
-		return opts, fmt.Errorf("read takes exactly one reference (the exact entry identity), got %d arguments", len(rest))
+		return opts, fmt.Errorf("exactly one reference (the exact entry identity) is required, got %d arguments", len(rest))
 	}
 	opts.reference = rest[0]
 	return opts, nil
