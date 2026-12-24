@@ -24,6 +24,9 @@ type Entry struct {
 
 // Selection is the parsed fzf output.
 // Key is the pressed key from --expect (e.g. "ctrl-t", "enter", or "").
+// Description is empty on a cancel and when the search matched nothing. In the
+// latter case Key is still set, because not every action needs an entry
+// (alt-n creates one).
 type Selection struct {
 	Description string
 	Key         string
@@ -53,9 +56,11 @@ func Run(ctx context.Context, entries []Entry) (Selection, error) {
 }
 
 // runFzf runs fzf with the given arguments and stdin and returns its stdout.
-// "No match" (exit 1) and "cancelled" (exit 130, ESC/Ctrl-C) are an empty
-// result, not an error; any other failure (e.g. exit 2 from a bad option in
-// FOOSTORE_FZF_OPTS) is returned so it is not mistaken for a cancel.
+// "No match" (exit 1) is not an error and keeps the output: fzf still prints
+// the pressed key (--expect) and the typed query (--print-query), and both
+// count without a row. "Cancelled" (exit 130, ESC/Ctrl-C) is an empty result.
+// Any other failure (e.g. exit 2 from a bad option in FOOSTORE_FZF_OPTS) is
+// returned so it is not mistaken for a cancel.
 func runFzf(ctx context.Context, args []string, input string) (string, error) {
 	cmd := exec.CommandContext(ctx, "fzf", args...)
 	cmd.Stdin = strings.NewReader(input)
@@ -65,10 +70,16 @@ func runFzf(ctx context.Context, args []string, input string) (string, error) {
 
 	if err := cmd.Run(); err != nil {
 		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && (exitErr.ExitCode() == 1 || exitErr.ExitCode() == 130) {
-			return "", nil
+		if !errors.As(err, &exitErr) {
+			return "", fmt.Errorf("fzf failed: %w", err)
 		}
-		return "", fmt.Errorf("fzf failed: %w", err)
+		switch exitErr.ExitCode() {
+		case 1: // no match: the key and query lines are still valid output
+		case 130:
+			return "", nil
+		default:
+			return "", fmt.Errorf("fzf failed: %w", err)
+		}
 	}
 	return out.String(), nil
 }
@@ -92,36 +103,11 @@ func RunQuery(ctx context.Context, prompt, header string, items []string) (strin
 		"--header=" + header,
 		"--color=" + ColorTheme(os.Getenv("FOOSTORE_TUI_THEME")),
 	}
-	out, err := runFzfQuery(ctx, args, strings.Join(items, "\n"))
+	out, err := runFzf(ctx, args, strings.Join(items, "\n"))
 	if err != nil {
 		return "", err
 	}
 	return ParseQuery(out), nil
-}
-
-// runFzfQuery is runFzf for --print-query mode, where exit 1 (no match) still
-// carries the typed query on stdout and must not be discarded.
-func runFzfQuery(ctx context.Context, args []string, input string) (string, error) {
-	cmd := exec.CommandContext(ctx, "fzf", args...)
-	cmd.Stdin = strings.NewReader(input)
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = os.Stderr
-
-	if err := cmd.Run(); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return "", fmt.Errorf("fzf failed: %w", err)
-		}
-		switch exitErr.ExitCode() {
-		case 1: // no match: the query line is still valid output
-		case 130:
-			return "", nil
-		default:
-			return "", fmt.Errorf("fzf failed: %w", err)
-		}
-	}
-	return out.String(), nil
 }
 
 // ParseQuery decodes fzf --print-query --expect output: line 1 is the typed
@@ -228,14 +214,16 @@ func SanitizeField(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// ParseSelection decodes fzf --expect output.
+// ParseSelection decodes fzf --expect output: line 1 is the pressed key, line
+// 2 the selected row. The row is absent when nothing matched; the key is then
+// returned alone and the caller decides whether its action needs an entry.
 func ParseSelection(output string, idToDescription map[string]string) Selection {
 	lines := strings.Split(strings.TrimRight(output, "\n"), "\n")
+	key := strings.TrimSpace(lines[0])
 	if len(lines) < 2 {
-		return Selection{}
+		return Selection{Key: key}
 	}
 
-	key := strings.TrimSpace(lines[0])
 	row := strings.TrimSpace(lines[1])
 	if row == "" {
 		return Selection{}

@@ -49,4 +49,8 @@ func TestBuildInputAndParseSelection(t *testing.T) {
 	if got.Description != "a/b2" || got.Key != "alt-y" {
 		t.Errorf("ParseSelection = %+v", got)
 	}
+	// Nothing matched: there is no row, but the key must not get lost.
+	if got, want := ParseSelection("alt-n\n", ids), (Selection{Key: "alt-n"}); got != want {
+		t.Errorf("ParseSelection without a row = %+v; want %+v", got, want)
+	}
 }

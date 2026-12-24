@@ -20,11 +20,11 @@ func (b *Backend) Fzf(ctx context.Context) (string, error) {
 // FzfInteractive launches fzf with action key bindings and returns the
 // selected description plus the chosen action.
 //
-// Not covered by automated tests: requires an interactive TTY and the fzf
-// binary to be present — both are unavailable in CI. Coverage is provided by
-// manual testing and by the unit tests for buildPickerEntries and
-// parsePickerAction, which exercise the data-preparation and key-mapping logic
-// that surrounds the fzf call.
+// The real fzf needs an interactive TTY, which CI lacks, so automated tests
+// run this with a fake fzf on PATH (TestHandleEmptyInput_noMatch in
+// internal/cli). Unit tests for buildPickerEntries and parsePickerAction cover
+// the data-preparation and key-mapping logic that surrounds the fzf call; fzf's
+// own behaviour is left to manual testing.
 func (b *Backend) FzfInteractive(ctx context.Context) (store.PickerResult, error) {
 	var indexes store.IndexSlice
 	if err := b.WalkIndexes(ctx, "", func(idx *store.Index) error {
@@ -83,13 +83,15 @@ func (b *Backend) entryInfo() map[string]string {
 }
 
 // runFzfInteractive calls picker.Run and maps the chosen key to a PickerAction.
+// Without a row (cancelled, or the search matched nothing) the result is empty,
+// except for PickerNew, which creates an entry and so needs none.
 func runFzfInteractive(ctx context.Context, entries []picker.Entry) (store.PickerResult, error) {
 	selection, err := picker.Run(ctx, entries)
 	if err != nil {
 		return store.PickerResult{}, err
 	}
 	action, ok := parsePickerAction(selection.Key)
-	if !ok || selection.Description == "" {
+	if !ok || (selection.Description == "" && action != store.PickerNew) {
 		return store.PickerResult{}, nil
 	}
 	return store.PickerResult{

@@ -92,7 +92,9 @@ func (c *CLI) handleEmptyInput(ctx context.Context) int {
 		warn(fzfErr.Error())
 		return 1
 	}
-	if result.Description == "" {
+	// Cancelled, or the search matched nothing. "new" needs no row, so it runs
+	// even then.
+	if result.Description == "" && result.Action != store.PickerNew {
 		return 0
 	}
 	// "new" ignores the highlighted row, so it must not become lastResult.

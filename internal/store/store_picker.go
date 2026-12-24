@@ -29,7 +29,9 @@ const (
 )
 
 // PickerResult is the selected description plus the desired action from fzf.
-// Description is empty when the picker was cancelled.
+// The zero value means there is nothing to do: the picker was cancelled, or
+// the search matched nothing. Only PickerNew can come without a Description,
+// because it needs no entry to act on.
 type PickerResult struct {
 	Description string
 	Action      PickerAction
@@ -91,7 +93,8 @@ func buildPickerEntries(indexes IndexSlice) []picker.Entry {
 
 // runFzfInteractive delegates to picker.Run, then maps the raw fzf selection
 // (key line + description) to a typed PickerResult. An empty or cancelled
-// selection returns a zero PickerResult without error.
+// selection returns a zero PickerResult without error, except that PickerNew
+// needs no row and so survives a search that matched nothing.
 func runFzfInteractive(ctx context.Context, entries []picker.Entry) (PickerResult, error) {
 	selection, err := picker.Run(ctx, entries)
 	if err != nil {
@@ -102,7 +105,7 @@ func runFzfInteractive(ctx context.Context, entries []picker.Entry) (PickerResul
 	if !ok {
 		return PickerResult{}, nil
 	}
-	if selection.Description == "" {
+	if selection.Description == "" && action != PickerNew {
 		return PickerResult{}, nil
 	}
 
@@ -131,11 +134,12 @@ func pickerColorTheme(theme string) string {
 
 // parsePickerResult decodes a raw fzf --expect output string into a PickerResult.
 // idToDescription maps row-ID strings back to their human-readable descriptions.
-// Returns a zero PickerResult when the key is unknown or the selection is empty.
+// Returns a zero PickerResult when the key is unknown, or when the selection is
+// empty and the action needs a row (all but PickerNew).
 func parsePickerResult(output string, idToDescription map[string]string) PickerResult {
 	selection := picker.ParseSelection(output, idToDescription)
 	action, ok := parsePickerAction(selection.Key)
-	if !ok || selection.Description == "" {
+	if !ok || (selection.Description == "" && action != PickerNew) {
 		return PickerResult{}
 	}
 	return PickerResult{

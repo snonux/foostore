@@ -615,6 +615,17 @@ func TestParsePickerResult(t *testing.T) {
 			output: "enter\n999\tmissing\tTEXT\tabcdef1234\n",
 			want:   PickerResult{},
 		},
+		// Nothing matched the search: fzf prints the key and no row.
+		{
+			name:   "alt-n needs no row",
+			output: "alt-n\n",
+			want:   PickerResult{Action: PickerNew},
+		},
+		{
+			name:   "enter without a row",
+			output: "enter\n",
+			want:   PickerResult{},
+		},
 	}
 
 	for _, tc := range cases {

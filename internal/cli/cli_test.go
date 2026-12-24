@@ -515,6 +515,76 @@ func TestDispatchPickerAction(t *testing.T) {
 	})
 }
 
+// fakeFzf puts an fzf on PATH that drains the offered rows and then runs body.
+func fakeFzf(t *testing.T, body string) {
+	t.Helper()
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncat > /dev/null\n" + body + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "fzf"), []byte(script), 0o700); err != nil {
+		t.Fatalf("writing fake fzf: %v", err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
+// pickerCLI returns a CLI without a terminal over the named backend, holding
+// at least one entry (the picker does not open on an empty store).
+func pickerCLI(t *testing.T, backend string) *CLI {
+	t.Helper()
+	var c *CLI
+	if backend == "keepass" {
+		c, _ = keepassCLI(t)
+	} else {
+		var cfg *config.Config
+		c, cfg = testCLI(t)
+		seedGeheim(t, cfg, "existing/note.txt", []byte("note\n"))
+	}
+	c.isTTY = func() bool { return false }
+	return c
+}
+
+// TestHandleEmptyInput_noMatch drives the empty-Enter picker with a fake fzf.
+// When the search matches nothing, the real one prints only the pressed key
+// and exits 1 (Esc: no output, exit 130). Alt-N needs no entry, so it must
+// start `new` regardless, which stops here for lack of a terminal. Any other
+// key has no entry to act on and must do nothing.
+func TestHandleEmptyInput_noMatch(t *testing.T) {
+	const startedNew = "WARN new requires an entry path when not run on a terminal\n"
+	cases := []struct {
+		name, fzf string
+		wantEC    int
+		wantOut   string // stdout and stderr together
+	}{
+		{"alt-n on a row", "echo alt-n; echo 1", 1, startedNew},
+		{"alt-n without a match", "echo alt-n; exit 1", 1, startedNew},
+		{"enter without a match", "echo enter; exit 1", 0, ""},
+		{"alt-d without a match", "echo alt-d; exit 1", 0, ""},
+		{"esc", "exit 130", 0, ""},
+		{"fzf failure", "exit 2", 1, "WARN fzf failed: exit status 2\n"},
+	}
+	for _, backend := range []string{"keepass", "geheim"} {
+		t.Run(backend, func(t *testing.T) {
+			c := pickerCLI(t, backend)
+			c.lastResult = "previous"
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					fakeFzf(t, tc.fzf)
+					var ec int
+					var stderr string
+					stdout := captureStdout(func() {
+						stderr = captureStderr(func() { ec = c.handleEmptyInput(t.Context()) })
+					})
+					if out := stdout + stderr; ec != tc.wantEC || out != tc.wantOut {
+						t.Errorf("handleEmptyInput = %d, output %q; want %d, %q", ec, out, tc.wantEC, tc.wantOut)
+					}
+					if c.lastResult != "previous" {
+						t.Errorf("lastResult = %q; want it unchanged", c.lastResult)
+					}
+				})
+			}
+		})
+	}
+}
+
 // ---- readPIN ----------------------------------------------------------------
 
 // TestReadPIN_envVar verifies that readPIN returns the $PIN value immediately
