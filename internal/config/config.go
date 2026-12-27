@@ -49,6 +49,10 @@ type Config struct {
 	// When empty, the password is read interactively at startup.
 	KDBXPassFile string `json:"kdbx_pass_file"`
 
+	CardDAVUser  string `json:"carddav_user"`
+	CardDAVURL   string `json:"carddav_url"`
+	CardDAVEntry string `json:"carddav_entry"`
+
 	// PasswordLength is the length of generated passwords (new, gen).
 	PasswordLength int `json:"password_length"`
 	// ClipboardClearSeconds empties the clipboard that many seconds after a

@@ -31,6 +31,9 @@ var helpGroups = []helpGroup{
 		"export|pathexport [TERM]\twrite to the export directory (pathexport keeps the path)",
 		"attachments [TERM]\tlist the attachments of an entry",
 	}},
+	{"Address book (KeePass)", []string{
+		"contacts [list | search TEXT | show NAME | new [NAME] | edit NAME | rm [--yes] NAME | sync [--dry-run]]\topen the contact picker, manage contacts or sync via CardDAV",
+	}},
 	{"Write", []string{
 		"new|add [PATH] [--gen N] [--user U] [--url URL]\tcreate an entry in $EDITOR (generated password); reads stdin when piped",
 		"edit [TERM]\tedit an entry in $EDITOR",

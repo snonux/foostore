@@ -86,6 +86,9 @@ func collectGroup(rows *[]virtualEntry, g *gokeepasslib.Group, groupPath []strin
 // collectEntry adds one text virtualEntry for e plus one virtualEntry per
 // binary attachment found on e.
 func collectEntry(rows *[]virtualEntry, e *gokeepasslib.Entry, groupPath []string) {
+	if isContact(e) {
+		return
+	}
 	title := e.GetTitle()
 	if title == "" {
 		title = "(untitled)"
@@ -265,7 +268,7 @@ func findEntry(root *gokeepasslib.Group, description string) (g *gokeepasslib.Gr
 		return nil, nil, false
 	}
 	e, ok = findEntryByTitle(g, title)
-	return g, e, ok
+	return g, e, ok && !isContact(e)
 }
 
 // EnsureGroup traverses the group tree from root following groupPath, creating
@@ -295,19 +298,17 @@ func EnsureGroup(root *gokeepasslib.Group, groupPath []string) *gokeepasslib.Gro
 	return g
 }
 
-// UpsertEntryByTitle finds an existing entry with the given title inside g, or
-// appends a new blank entry. Returns a pointer to the entry and true if it was
-// an update (title already existed).
-// Exported so that internal/cli/kdbx_store.go can reuse it without duplication.
-func UpsertEntryByTitle(g *gokeepasslib.Group, title string) (*gokeepasslib.Entry, bool) {
-	for i := range g.Entries {
-		if g.Entries[i].GetTitle() == title {
-			return &g.Entries[i], true
+// UpsertEntryByTitle creates or reuses a password entry. Imports, migration
+// and direct field writes must never repurpose an address book entry.
+func UpsertEntryByTitle(g *gokeepasslib.Group, title string) (*gokeepasslib.Entry, bool, error) {
+	if e, ok := findEntryByTitle(g, title); ok {
+		if isContact(e) {
+			return nil, false, fmt.Errorf("%w: path belongs to a contact", ErrInvalidSelection)
 		}
+		return e, true, nil
 	}
-	e := gokeepasslib.NewEntry()
-	g.Entries = append(g.Entries, e)
-	return &g.Entries[len(g.Entries)-1], false
+	g.Entries = append(g.Entries, gokeepasslib.NewEntry())
+	return &g.Entries[len(g.Entries)-1], false, nil
 }
 
 // SplitDescriptionPath splits a foostore description ("Group/Title") into a

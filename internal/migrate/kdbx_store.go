@@ -71,7 +71,10 @@ func ensureRootGroup(db *gokeepasslib.Database) {
 // and group navigation to keepass.EnsureGroup.
 func (s *kdbxStore) UpsertTextEntry(groupPath []string, title, password, notes string) (bool, error) {
 	g := keepass.EnsureGroup(&s.db.Content.Root.Groups[0], groupPath)
-	entry, overwrote := keepass.UpsertEntryByTitle(g, title)
+	entry, overwrote, err := keepass.UpsertEntryByTitle(g, title)
+	if err != nil {
+		return false, err
+	}
 	keepass.SetEntryField(entry, "Title", title)
 	keepass.SetEntryField(entry, "Password", password)
 	keepass.SetEntryField(entry, "Notes", notes)
@@ -86,7 +89,10 @@ func (s *kdbxStore) UpsertTextEntry(groupPath []string, title, password, notes s
 // to keepass.EnsureGroup.
 func (s *kdbxStore) UpsertBinaryEntry(groupPath []string, title, filename string, content []byte) (bool, error) {
 	g := keepass.EnsureGroup(&s.db.Content.Root.Groups[0], groupPath)
-	entry, overwrote := keepass.UpsertEntryByTitle(g, title)
+	entry, overwrote, err := keepass.UpsertEntryByTitle(g, title)
+	if err != nil {
+		return false, err
+	}
 	keepass.SetEntryField(entry, "Title", title)
 	keepass.SetEntryField(entry, "Password", "")
 

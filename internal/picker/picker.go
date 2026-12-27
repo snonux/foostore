@@ -41,13 +41,29 @@ func Run(ctx context.Context, entries []Entry) (Selection, error) {
 		return Selection{}, fmt.Errorf("fzf not found in PATH")
 	}
 
-	input, idToDescription := BuildInput(entries)
 	args := BuildArgs(
 		len(entries),
 		os.Getenv("FOOSTORE_TUI_THEME"),
 		os.Getenv("FOOSTORE_FZF_OPTS"),
 	)
 
+	return runEntries(ctx, entries, args)
+}
+
+// RunContacts also opens with no rows so Alt-N can create the first contact.
+func RunContacts(ctx context.Context, entries []Entry) (Selection, error) {
+	args := []string{
+		"--height=80%", "--layout=reverse", "--border",
+		"--delimiter=\t", "--with-nth=2,3,4", "--prompt=contact> ",
+		"--expect=enter,alt-n,alt-e,alt-d",
+		"--header=enter show | alt-e edit | alt-n new | alt-d delete | esc cancel",
+		"--color=" + ColorTheme(os.Getenv("FOOSTORE_TUI_THEME")),
+	}
+	return runEntries(ctx, entries, append(args, strings.Fields(os.Getenv("FOOSTORE_FZF_OPTS"))...))
+}
+
+func runEntries(ctx context.Context, entries []Entry, args []string) (Selection, error) {
+	input, idToDescription := BuildInput(entries)
 	out, err := runFzf(ctx, args, input)
 	if err != nil || out == "" {
 		return Selection{}, err

@@ -93,7 +93,10 @@ func (b *Backend) createForWrite(reference string) (*gokeepasslib.Entry, error) 
 		return nil, fmt.Errorf("%w: %q would sit below the existing entry; attachments are not created by write", ErrInvalidSelection, reference)
 	}
 	g := EnsureGroup(b.root(), groupPath)
-	entry, _ := UpsertEntryByTitle(g, title)
+	entry, _, err := UpsertEntryByTitle(g, title)
+	if err != nil {
+		return nil, err
+	}
 	applyFields(entry, title, Fields{})
 	return entry, nil
 }

@@ -40,7 +40,7 @@ func (c *CLI) run(ctx context.Context, argv []string) int {
 // c.lastResult is updated by dispatch and accessible between iterations.
 func (c *CLI) shellLoop(ctx context.Context) int {
 	ec := 0
-	logMsg("Interactive mode (vi keys): Ctrl-] for normal mode, i for insert | empty Enter: fuzzy picker | new: create entry | help")
+	logMsg("Interactive mode (vi keys): Ctrl-] for normal mode, i for insert | empty Enter: fuzzy picker | new: create entry | contacts: address book | help")
 
 	for {
 		line, err := c.sh.ReadLine(ctx)
@@ -184,6 +184,8 @@ func (c *CLI) dispatch(ctx context.Context, argv []string) int {
 // git/housekeeping in dispatchRepo, informational ones in dispatchInfo.
 func (c *CLI) dispatchSimple(ctx context.Context, argv []string, cmd string) (int, string, bool) {
 	switch cmd {
+	case "contacts":
+		return runOp(func() error { return c.contacts(ctx, argv[1:]) }), "", true
 	case "ls":
 		return c.cmdLs(ctx), "", true
 	case "new", "add":

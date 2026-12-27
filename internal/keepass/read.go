@@ -131,7 +131,7 @@ func collectExact(rows *[]virtualEntry, g *gokeepasslib.Group, groupPath []strin
 	for i := range g.Entries {
 		e := &g.Entries[i]
 		title := e.GetTitle()
-		if title == "" {
+		if title == "" || isContact(e) {
 			continue
 		}
 		*rows = append(*rows, virtualEntry{

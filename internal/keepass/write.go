@@ -48,7 +48,10 @@ func (b *Backend) addTextEntry(description string, f Fields) error {
 		return fmt.Errorf("keepass add: %w", err)
 	}
 	g := EnsureGroup(b.root(), groupPath)
-	entry, _ := UpsertEntryByTitle(g, title)
+	entry, _, err := UpsertEntryByTitle(g, title)
+	if err != nil {
+		return err
+	}
 	applyFields(entry, title, f)
 	return b.save()
 }
@@ -102,7 +105,10 @@ func (b *Backend) addFileEntry(destPath string, content []byte) error {
 		return fmt.Errorf("keepass import: %w", err)
 	}
 	g := EnsureGroup(b.root(), groupPath)
-	entry, existed := UpsertEntryByTitle(g, title)
+	entry, existed, err := UpsertEntryByTitle(g, title)
+	if err != nil {
+		return err
+	}
 	if !existed {
 		applyFields(entry, title, Fields{Notes: "Imported file: " + title})
 	}
@@ -114,6 +120,9 @@ func (b *Backend) addFileEntry(destPath string, content []byte) error {
 // entryExists reports whether an entry with the given description already
 // exists in the KeePass database. Used by Import to detect duplicates.
 func (b *Backend) entryExists(description string) bool {
+	if _, e, _ := findEntry(b.root(), description); e != nil && isContact(e) {
+		return true
+	}
 	for _, ve := range walkEntries(b.root()) {
 		if ve.description == description {
 			return true

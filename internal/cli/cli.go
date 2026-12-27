@@ -44,15 +44,12 @@ import (
 	"git.buetow.org/foostore/internal/store"
 )
 
-// CommandList is the canonical list of supported commands, ordered to match
-// the Ruby COMMANDS constant exactly.  Used for tab-completion and `commands`.
-// "read" and "write" are the machine-facing exceptions: they were added for
-// exact raw non-interactive use and have no Ruby counterpart.
+// CommandList drives tab completion and the commands listing.
 var CommandList = []string{
 	"ls", "search", "cat", "paste", "user", "url", "otp", "get", "new", "add", "gen", "export", "pathexport",
 	"open", "edit", "mv", "import", "import_r", "attach", "attachments", "rm", "sync", "status", "commit",
 	"reset", "fullcommit", "shred", "migrate-kdbx", "fish", "version", "commands", "help", "shell",
-	"exit", "last", "read", "write",
+	"exit", "last", "read", "write", "contacts",
 }
 
 // entryCommands are the commands whose argument is an entry, used to decide
@@ -226,6 +223,24 @@ func (c *CLI) completionFn(before, prefix string) []string {
 			}
 		}
 		return append(results, c.completeEntries(prefix)...)
+	}
+	if words[0] == "contacts" {
+		var results []string
+		if len(words) == 1 {
+			for _, op := range []string{"list", "search", "show", "new", "edit", "rm", "sync"} {
+				if strings.HasPrefix(op, prefix) {
+					results = append(results, op)
+				}
+			}
+		} else if book, ok := c.st.(addressBook); ok && (words[1] == "show" || words[1] == "edit" || words[1] == "rm") {
+			all, _ := book.Contacts(context.Background(), "")
+			for _, p := range all {
+				if name := escapeArg(p.Name); strings.HasPrefix(name, prefix) {
+					results = append(results, name)
+				}
+			}
+		}
+		return results
 	}
 	if entryCommands[words[0]] {
 		return c.completeEntries(prefix)

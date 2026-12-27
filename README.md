@@ -50,6 +50,93 @@ Config additions in `~/.config/foostore.json`: `password_length` (default 20) an
 
 In the shell, **Ctrl-]** enters vi normal mode (`h j k l w b e 0 $ x r dd dw cc cw I A`, `i`/`a` to insert); a bare Esc is unreliable in terminals. Quote names with spaces (`cat "Bank/My Account"`). Ctrl-C drops the current line, Ctrl-D exits.
 
+## Address book
+
+Run `foostore contacts` or type `contacts` in the shell. Type to filter the
+fzf picker, press Enter to view, Alt-N to create, Alt-E to edit, Alt-D to
+delete, or Esc to cancel. Without a terminal, `contacts` lists the book.
+The password picker and password commands exclude contacts.
+
+```bash
+foostore contacts new "Ada Bell"
+foostore contacts list
+foostore contacts search "Main Street"
+foostore contacts show "Ada Bell"
+foostore contacts edit "Ada Bell"
+foostore contacts rm "Ada Bell"
+```
+
+Names are unique within the book. Show, edit and delete use exact names,
+ignoring case. Search matches literal text in any field, including notes.
+Deletion requires confirmation. Scripts can use `contacts rm --yes NAME`.
+
+New and edit open the configured editor. Leave the file unchanged or empty
+it to cancel. Change Name to rename a contact. Repeat Email, Phone and
+Address for multiple values. Notes comes last and can span multiple lines.
+The editor file is shredded on exit. Piped input only replaces the fields
+supplied. An empty value clears that field.
+
+```bash
+foostore contacts new <<'CONTACT'
+Name: Kai Green
+Company: Example
+Email: kai@example.org
+Phone: +1 202 555 0100
+Phone: +1 202 555 0101
+Address: 10 Main Street
+URL: https://example.org
+Notes:
+Call in the afternoon.
+CONTACT
+printf 'Company: Example Labs\n' | foostore contacts edit "Kai Green"
+```
+
+KeePass stores contacts in the top-level `Address Book` group. Each has
+`Foostore.Type=contact/v1` and a stable `Foostore.UID`. Existing passwords
+in that group remain ordinary entries. Keep contacts in this group when
+using other KeePass clients.
+
+### CardDAV sync
+
+Add these keys to `~/.config/foostore.json`, using your full HTTPS address
+book collection URL with a trailing slash and the exact KeePass login path.
+
+```json
+{
+  "carddav_url": "https://dav.example.org/alex/contacts/",
+  "carddav_entry": "Services/Radicale"
+}
+```
+
+The login uses the entry's UserName and Password. For migrated entries
+with credentials in Notes, set `carddav_user` to select exactly one
+`username:password` line instead.
+
+```bash
+foostore contacts sync --dry-run
+foostore contacts sync
+```
+
+Sync covers the entire book in both directions. The first run uploads
+local-only contacts and downloads remote-only contacts. Identical contacts
+are linked. For matching names, missing fields can be filled automatically
+when a UID, phone or email matches and no values disagree. Use distinct
+display names for different people. Duplicate display names on the server
+must be disambiguated there.
+
+Subsequent runs compare both sides with the last synced version in KeePass.
+One-sided edits propagate automatically. When both sides change or either
+side deletes a card, choose **l** for local, **r** for remote, **m** for
+merge, or **s** to skip. Selecting the deleted side deletes the remaining
+copy. Merge opens both versions as comments above one editable result in
+the same editor. Leave the result unchanged to skip. Non-interactive sync
+leaves conflicts and deletions pending and exits nonzero.
+
+KeePass saves the local changes and sync state together. CardDAV writes
+are conditional on the server version and happen per card. After an
+interruption, rerun sync to reconcile any completed writes. The separate
+`foostore sync` command still handles Git only.
+
 ## Machine-Facing Read (`foostore read`)
 
 For automation, foostore offers a separate read command that is exact, raw, and non-interactive. It is defined for the KeePass backend only (the legacy geheim CBC store is not supported for machine reads) and it never prompts, opens a shell, uses fzf, touches the clipboard, exports files, or syncs git:
